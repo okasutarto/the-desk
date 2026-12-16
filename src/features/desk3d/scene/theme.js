@@ -15,18 +15,29 @@ export function createTheme(runtime) {
     runtime.core.redrawers.forEach((redraw) => redraw());
     runtime.workstation.redrawTerminal();
   }
-  drawAll();
-  Promise.all([
+  // Let font loading overlap shader compilation. Slow fonts get a fallback at
+  // first render and a single repaint when ready. Only the badge needs the photo.
+  let painted = false;
+  function ensurePrints() {
+    if (!painted) drawAll();
+    painted = true;
+  }
+  runtime.core.renderer.domElement.addEventListener("webglcontextrestored", drawAll);
+  Promise.allSettled([
     document.fonts.load("800 40px 'Lexend Mega'"),
     document.fonts.load("700 20px 'Space Grotesk'"),
     document.fonts.load("500 20px 'Space Grotesk'"),
     document.fonts.load("600 30px 'Caveat'"),
   ])
-    .then(() => !runtime.core.destroyed && drawAll())
-    .catch(() => {});
+    .then(() => {
+      if (!runtime.core.destroyed) {
+        drawAll();
+        painted = true;
+      }
+    });
   // The real photo for the badge (initials stand in until it arrives).
   loadPortrait(`${process.env.BASE_URL}images/oka-portrait.png`)
-    .then(() => !runtime.core.destroyed && drawAll())
+    .then(() => painted && !runtime.core.destroyed && runtime.badge.badgeFront.userData.tex.redraw())
     .catch(() => {});
   const clockTimer = setInterval(() => {
     runtime.badge.badgeFront.userData.tex.redraw();
@@ -436,5 +447,7 @@ export function createTheme(runtime) {
     setWood,
     setFloor,
     clockTimer,
+    ensurePrints,
+    drawAll,
   };
 }

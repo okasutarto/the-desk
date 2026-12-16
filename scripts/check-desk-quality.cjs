@@ -110,25 +110,31 @@ assert.equal(busyGpu.context.aoPass.enabled, true, 'AO returns once the GPU has 
 
 const probeSource = source.slice(source.indexOf('  const PROBE_WARMUP ='), source.indexOf('  let frame = null;'));
 // Each round's cost, in order: [AO on cold, AO off, AO on warm]
-function runProbe(costs) {
+function runProbe(costs, gpu = null) {
+  let reads = 0;
   let round = 0;
-  const probeContext = vm.createContext({ benchmark: null, lowPower: false, Uint8Array, decorShed: false, aoCostMs: 4,
+  const probeContext = vm.createContext({ canTimeGpu: !!gpu, benchmark: null, lowPower: false, Uint8Array, decorShed: false, aoCostMs: 4,
     aoPass: { enabled: true }, refreshAO() {}, performance: { now: () => costs[Math.min(round, costs.length - 1)] },
-    renderer: { getContext: () => ({ readPixels() {} }) }, onEvent() {}, rounds: 0,
+    renderer: { getContext: () => ({ readPixels() { reads++; } }) }, onEvent() {}, rounds: 0,
     canShed: () => probeContext.aoPass.enabled || !probeContext.decorShed,
     shedStep() { if (probeContext.aoPass.enabled) probeContext.aoPass.enabled = false; else probeContext.decorShed = true; } });
   vm.runInContext(probeSource, probeContext);
   while (vm.runInContext('probe', probeContext)) {
-    vm.runInContext('stepProbe(0)', probeContext);
+    probeContext.sample = gpu?.[round] ?? null;
+    vm.runInContext('stepProbe(0, sample)', probeContext);
     round = vm.runInContext('probe ? probe.round : -1', probeContext);
     if (round >= 0) probeContext.rounds = round + 1;
   }
-  return { ao: probeContext.aoPass.enabled, decorShed: probeContext.decorShed, rounds: probeContext.rounds, aoCost: vm.runInContext('aoCostMs', probeContext) };
+  return { reads, ao: probeContext.aoPass.enabled, decorShed: probeContext.decorShed, rounds: probeContext.rounds, aoCost: vm.runInContext('aoCostMs', probeContext) };
 }
 for (const cost of [25, 1000 / 30]) {
   const fast = runProbe([cost]);
   assert.deepEqual([fast.ao, fast.decorShed, fast.rounds], [true, false, 1], 'startup preserves AO through 30 fps');
 }
+const asyncProbe = runProbe([5, 5, 5], [40, 22, 38]);
+assert.deepEqual([asyncProbe.ao, asyncProbe.decorShed, asyncProbe.reads], [false, false, 0], 'timed rounds judge AO without synchronous reads');
+assert.equal(runProbe([5], []).reads, 12, 'stalled timer falls back to a bounded synchronous round');
+assert.equal(runProbe([5]).reads, 15, 'no extension retains the synchronous probe');
 const cold = runProbe([36, 20.5, 23]);
 assert.deepEqual([cold.ao, cold.decorShed, cold.rounds], [true, false, 3], 'a slow cold first round is retimed warm before AO is blamed');
 assert.equal(cold.aoCost, 23 - 20.5, 'the probe times what AO adds');
@@ -150,7 +156,7 @@ assert.deepEqual([allHeavy.ao, allHeavy.decorShed], [false, true], 'decorative s
   const userView = { zoom: 1, x: 0, y: 0 };
   const tweenSource = source.slice(source.indexOf('  const isViewTarget ='), source.indexOf('  let aoFreshAt ='));
   const shadowStart = source.indexOf('    // Moving props need primary shadows');
-  const shadowSource = source.slice(shadowStart, source.indexOf('    updateNeonLights(now, moving);', shadowStart));
+  const shadowSource = source.slice(shadowStart, source.indexOf('    updateNeonLights(now, castersMoving);', shadowStart));
   const light = () => ({ castShadow: true, intensity: 1, shadow: { needsUpdate: false } });
   const context = vm.createContext({ gsap, cam, userView, sun: light(), windowLight: light(), lampLight: light(), lightbarLight: light(), mainShadowAt: 0 });
   vm.runInContext(tweenSource, context);
@@ -171,7 +177,7 @@ assert.deepEqual([allHeavy.ao, allHeavy.decorShed], [false, true], 'decorative s
   advance();
   const panned = frames({ viewMoved: true });
   assert.ok(panned >= 11 && panned <= 13, 'a pan or zoom alone keeps the 12 Hz shadow pace');
-  assert.equal(frames({ viewMoved: false }), 60, 'input without a view change still redraws shadows each frame');
+  assert.ok(frames({ viewMoved: false }) <= 13, 'input alone keeps the idle shadow pace');
   assert.equal(frames({ viewMoved: true, propsActing: true }), 60, 'a dragged or busy prop redraws shadows while the view moves');
   assert.equal(frames({ viewMoved: true, fidgeting: true }), 60, 'the cat fidgeting redraws shadows while the view moves');
   const prop = { y: 0 };
@@ -183,6 +189,14 @@ assert.deepEqual([allHeavy.ao, allHeavy.decorShed], [false, true], 'decorative s
   advance();
   const delayed = frames({ viewMoved: true });
   assert.ok(delayed >= 11 && delayed <= 13, 'delayed calls and camera tweens are not prop motion');
+  const THREE = require('three');
+  const tintTween = gsap.to(new THREE.Color(), { r: 0.5, duration: 10 });
+  const matTween = gsap.to(new THREE.MeshBasicMaterial(), { opacity: 0.5, duration: 10 });
+  advance();
+  const tinted = frames({ viewMoved: true });
+  assert.ok(tinted >= 11 && tinted <= 13, 'colour and material hover highlights keep the 12 Hz shadow pace');
+  tintTween.kill();
+  matTween.kill();
   const still = frames({ moving: false });
   assert.ok(still >= 11 && still <= 13, 'a still room keeps its 12 Hz pace');
   viewTween.kill();
@@ -204,7 +218,7 @@ for (const hz of [60, 90, 120, 144, 165]) {
       lightingBlending: active === "lighting", responsiveUntil: active === "interaction" ? Infinity : 0, gsap: { isTweening: () => false }, cam: {}, blind: {}, screenPower: {}, lofi: { playing: active === "music" }, catIdleTl: null, catBusy: false, THREE: require('three'), updateShaft() {},
       benchmark: null, createToonBatch: () => () => {}, scene: {}, renderer: {}, track: (x) => x,
       mouseRunning: false, lampHopping: false, trophyCelebrating: false, lanyardDrag: null, hatDrag: null, noteDrag: null, shelfDrag: null, stickyDrag: null, chairDrag: null, swinging: false,
-      perfReadout: null, requestAnimationFrame() {}, frame: null, accepted: [], lowPower: false, probe: null });
+      flushHover() {}, perfReadout: null, requestAnimationFrame() {}, frame: null, accepted: [], lowPower: false, probe: null });
     scheduler.idleMs = vm.runInContext(idlePace, scheduler);
     vm.runInContext(source.slice(start, end) + 'accepted.push(now); lastTick = now; }', scheduler);
     const tick = vm.runInContext('tick', scheduler);

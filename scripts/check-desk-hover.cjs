@@ -8,6 +8,26 @@ const gsap = { to(target, values) {
   for (const axis of ['x', 'y', 'z']) if (axis in values) target[axis] = values[axis];
 } };
 
+// A moving pick root must be tested in world space, once for all its children.
+{
+  const scene = new THREE.Scene(), root = new THREE.Group(), child = new THREE.Group();
+  scene.add(root);
+  root.add(child);
+  root.userData.pickBox = new THREE.Box3(new THREE.Vector3(-1, -1, -1), new THREE.Vector3(1, 1, 1));
+  const raycaster = new THREE.Raycaster();
+  const runtime = { core: { scene, interactive: new Map([[root, {}], [child, {}]]) } };
+  const code = require('node:fs').readFileSync(require.resolve('../src/features/desk3d/scene/pointer.js'), 'utf8');
+  const pickRoot = vm.runInNewContext(code.slice(code.indexOf('  const bounds ='), code.indexOf('  const visibleHits')) + ';pickRoot', { THREE, runtime, raycaster });
+  assert.ok(pickRoot(root) && !pickRoot(child));
+  root.position.x = 4;
+  scene.updateMatrixWorld();
+  assert.ok(!pickRoot(root));
+  raycaster.ray.origin.x = 4;
+  assert.ok(pickRoot(root));
+  scene.remove(root);
+  assert.ok(!pickRoot(root));
+}
+
 // Real spring integration: fast pointer sweeps, slow frames, held tickets, and full release.
 for (const dt of [1 / 120, 1 / 60, 0.05]) {
   const ticketList = Array.from({ length: 5 }, () => ({ flipper: new THREE.Group(), flex: { bend: 0 }, bendAnim: { bend: 0 }, hoverBend: 0, restBend: 0, idle: 0 }));
@@ -73,3 +93,30 @@ assert.deepEqual(calls, ['release', 'action']);
 const hotspotAt = vm.runInNewContext(section('  function hotspotAt', '  function runHotspot') + '; hotspotAt');
 assert.equal(hotspotAt(undefined), null, 'sticky-note clicks may arrive without a surface hit');
 console.log('Hover spring stability, paper clearance, held-ticket isolation, key targeting and click cleanup passed.');
+
+// Drive the pointer factory with an empty scene so only hover scheduling is measured.
+{
+  const code = require('node:fs').readFileSync(require.resolve('../src/features/desk3d/scene/pointer.js'), 'utf8');
+  const rays = [];
+  class Raycaster extends THREE.Raycaster {
+    intersectObjects() { rays.push(this.ray.origin.x); return []; }
+  }
+  const create = vm.runInNewContext(code.replace(/^import .*;$/gm, '').replace('export function', 'function') + '; createPointer',
+    { THREE: { ...THREE, Raycaster }, performance });
+  const domElement = { style: {}, getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }) };
+  const pointer = create({
+    core: { renderer: { domElement }, camera: new THREE.OrthographicCamera(-1, 1, 1, -1), pickables: [] },
+    aboutBoard: { aboutBoard: new THREE.Group() }, camera: { focus: { name: 'projects' } },
+    mouse: { MOUSE_ORIGIN: { x: 0, z: 0 }, mouseAim: {} }, strawHat: { hatPeg: {} },
+  });
+  const move = clientX => pointer.onPointerMove({ pointerType: 'mouse', pointerId: 1, clientX, clientY: 50 });
+  for (let x = 1; x <= 75; x++) move(x);
+  assert.equal(rays.length, 0);
+  pointer.flushHover();
+  pointer.flushHover();
+  assert.deepEqual(rays, [0.5], 'one raycast at the latest pointer position');
+  move(25);
+  pointer.onPointerLeave();
+  pointer.flushHover();
+  assert.equal(rays.length, 1, 'leaving cancels the pending hover');
+}

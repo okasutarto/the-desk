@@ -157,18 +157,42 @@ export function createSceneMeshes(scene) {
   };
   // A plane carrying a canvas texture. Screens and views (`unlit`) keep their exact colours
   const redrawers = [];
-  function printed(w, h, px, draw, { unlit = false } = {}) {
-    const t = canvasTexture(Math.round(w * px), Math.round(h * px));
+  function printed(w, h, px, draw, { unlit = false, deferred = false, release = false } = {}) {
+    const width = Math.round(w * px);
+    const height = Math.round(h * px);
+    const t = canvasTexture(deferred ? 1 : width, deferred ? 1 : height);
     track(t.texture);
     const material = unlit ? track(new THREE.MeshBasicMaterial({ map: t.texture })) : printMaterial(t.texture);
     const plane = new THREE.Mesh(track(new THREE.PlaneGeometry(w, h)), material);
     plane.receiveShadow = !unlit;
     t.redraw = (...args) => {
-      t.hotspots = draw(t.ctx, t.canvas.width, t.canvas.height, ...args) || [];
+      if (t.canvas.width !== width || t.canvas.height !== height) {
+        t.canvas.width = width;
+        t.canvas.height = height;
+      }
+      t.hotspots = draw(t.ctx, width, height, ...args) || [];
       t.texture.needsUpdate = true;
     };
     plane.userData.tex = t;
-    redrawers.push(() => t.redraw());
+    // Static paper can be repainted from its source data after context restoration.
+    // Keep the texture object (and the material's shader variant) throughout.
+    if (release || deferred) t.texture.onUpdate = () => { t.canvas.width = t.canvas.height = 1; };
+    if (deferred) {
+      plane.visible = false;
+      t.show = () => {
+        if (!plane.visible) t.redraw();
+        plane.visible = true;
+      };
+      t.hide = () => {
+        plane.visible = false;
+        t.texture.dispose();
+        t.canvas.width = t.canvas.height = 1;
+        t.hotspots = [];
+      };
+    }
+    redrawers.push(() => {
+      if (!deferred || plane.visible) t.redraw();
+    });
     return plane;
   }
   // A quote bubble that pops up over a prop for a few seconds (the mug).

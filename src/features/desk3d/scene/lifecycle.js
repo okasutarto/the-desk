@@ -47,6 +47,7 @@ export function createLifecycle(runtime) {
       clearTimeout(runtime.camera.arriveTimer);
       runtime.core.bubbleTimers.forEach(clearTimeout);
       clearInterval(runtime.theme.clockTimer);
+      runtime.core.renderer.domElement.removeEventListener("webglcontextrestored", runtime.theme.drawAll);
       clearInterval(runtime.chat.buzzTimer);
       clearTimeout(runtime.gym.repTimer);
       clearTimeout(runtime.swordEffects.shoutTimer);

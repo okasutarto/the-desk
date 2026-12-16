@@ -102,6 +102,7 @@ export function createProjectFiles(runtime) {
     tabLabel.position.set(tab.position.x, 0.03, tab.position.z - 0.11);
     body.add(tab, tabLabel);
     // Sheets, hinged on the folder's left edge like pages
+    const prints = [];
     const sheets = CASE_SHEETS.map((kind, k) => {
       const pivot = new THREE.Group();
       // not squared into a neat stack: each sheet sits a hair off the one under it
@@ -111,14 +112,15 @@ export function createProjectFiles(runtime) {
       pivot.rotation.y = restAt.ry;
       const paper = runtime.core.mesh(runtime.core.bendable(SHEET_W, SHEET_D, 0.004), sheetMat, { outline: 0.008, cast: false });
       paper.position.x = SHEET_W / 2;
-      const front = runtime.core.printed(SHEET_W, SHEET_D, 600, (c, w, h) => drawCaseSheet(c, w, h, project, kind, { index: i }));
+      const front = runtime.core.printed(SHEET_W, SHEET_D, 600, (c, w, h) => drawCaseSheet(c, w, h, project, kind, { index: i }), { deferred: true });
       front.geometry = runtime.core.track(runtime.core.bendable(SHEET_W, SHEET_D));
       front.rotation.x = -Math.PI / 2;
       front.position.set(SHEET_W / 2, 0.0025, 0);
-      const backSide = runtime.core.printed(SHEET_W, SHEET_D, 600, (c, w, h) => drawCaseBack(c, w, h, project, { index: i, kind }));
+      const backSide = runtime.core.printed(SHEET_W, SHEET_D, 600, (c, w, h) => drawCaseBack(c, w, h, project, { index: i, kind }), { deferred: true });
       backSide.geometry = runtime.core.track(runtime.core.bendable(SHEET_W, SHEET_D));
       backSide.rotation.x = Math.PI / 2;
       backSide.position.set(SHEET_W / 2, -0.0025, 0);
+      prints.push(front.userData.tex, backSide.userData.tex);
       pivot.add(paper, front, backSide);
       body.add(pivot);
       pivot.userData.flex = runtime.core.paperFlex(pivot, [paper, front, backSide], { length: SHEET_W });
@@ -128,14 +130,15 @@ export function createProjectFiles(runtime) {
     hinge.position.set(-FOLDER_W / 2, HINGE_Y, 0);
     const cover = runtime.core.mesh(runtime.core.bendable(FOLDER_W, FOLDER_D, 0.03), folderMat, { outline: 0.02 });
     cover.position.x = FOLDER_W / 2;
-    const face = runtime.core.printed(FOLDER_W, FOLDER_D, 600, (c, w, h) => drawFolderCover(c, w, h, project, i));
+    const face = runtime.core.printed(FOLDER_W, FOLDER_D, 600, (c, w, h) => drawFolderCover(c, w, h, project, i), { release: true });
     face.geometry = runtime.core.track(runtime.core.bendable(FOLDER_W, FOLDER_D));
     face.rotation.x = -Math.PI / 2;
     face.position.set(FOLDER_W / 2, 0.016, 0);
-    const inside = runtime.core.printed(FOLDER_W, FOLDER_D, 300, (c, w, h) => drawCaseBack(c, w, h, project, { inside: true, index: i }));
+    const inside = runtime.core.printed(FOLDER_W, FOLDER_D, 300, (c, w, h) => drawCaseBack(c, w, h, project, { inside: true, index: i }), { deferred: true });
     inside.rotation.x = Math.PI / 2;
     inside.position.set(FOLDER_W / 2, -0.016, 0);
     inside.geometry = runtime.core.track(runtime.core.bendable(FOLDER_W, FOLDER_D));
+    prints.push(inside.userData.tex);
     hinge.add(cover, face, inside);
     body.add(hinge);
     const coverFlex = runtime.core.paperFlex(hinge, [cover, face, inside], { length: FOLDER_W });
@@ -159,9 +162,10 @@ export function createProjectFiles(runtime) {
     hinge.rotation.z = rest;
     folders.add(f);
     const lean = { x: wobble(i, 2) * 0.07, y: wobble(i, 3) * 0.05, z: wobble(i, 4) * 0.05, dx: wobble(i, 5) * 0.07 };
-    return { project, index: i, f, body, hinge, coverFlex, sheets, order: sheets.map((_, k) => k), flipping: false, out: 0, homing: false, rest, lean };
+    return { project, index: i, f, body, hinge, coverFlex, sheets, prints, order: sheets.map((_, k) => k), flipping: false, out: 0, homing: false, rest, lean };
   });
   let openFolder = null;
+  let nextPrint = 0;
   // Standing in the drawer, the folder's -z edge (with its tab) points up and its cover faces
   // the room. Depth 0 is the front slot; each one further back stands a little higher.
   const STAND_RX = Math.PI / 2 - 0.1;
@@ -232,6 +236,9 @@ export function createProjectFiles(runtime) {
     f.rotation.set(between(0, STAND_RX, s, 0.08, 0.5) + lean.x * firm, between(OUT.r, 0, s, 0.05, 0.5) + lean.y * firm, lean.z * firm + bank);
   }
   function poseFolders() {
+    // Spread the large uploads across the flight to the desk. A slow frame
+    // can jump to the cover opening, so finish any remaining sides there.
+    if (openFolder && nextPrint < openFolder.prints.length) openFolder.prints[nextPrint++].show();
     folderList.forEach((entry) => {
       const { f, out: t } = entry;
       drawerPose(entry, slot);
@@ -331,6 +338,7 @@ export function createProjectFiles(runtime) {
     entry.homing = true;
     gsap.to(entry, { out: 0, duration: 1.9, delay: 0.35, ease: "power1.inOut", overwrite: true, onComplete: () => {
       entry.homing = false;
+      if (openFolder !== entry) entry.prints.forEach((print) => print.hide());
       sfx.knock({ strength: 0.8 });
       runtime.core.flexSettle(entry.coverFlex, 0.06);
     } });
@@ -339,6 +347,7 @@ export function createProjectFiles(runtime) {
   function openProject(entry) {
     if (openFolder) return;
     openFolder = entry;
+    nextPrint = 0;
     runtime.options.onEvent("projectOpen", { open: true });
     gsap.to(entry.body.position, { y: 0, z: 0, duration: 0.2, overwrite: true });
     entry.homing = false;
@@ -352,7 +361,10 @@ export function createProjectFiles(runtime) {
       // swung open by its edge, the board trails the hinge (its free edge held back) and
       // springs through flat as it lands
       gsap.to(entry.coverFlex, { bend: -0.32, duration: 0.35, delay: 1.3, ease: "power1.out", overwrite: true });
-      gsap.to(entry.hinge.rotation, { z: Math.PI - OPEN_TILT, duration: 0.6, delay: 1.3, ease: "power2.inOut", overwrite: true, onStart: () => sfx.coverOpen({ duration: 0.6 }), onComplete: () => {
+      gsap.to(entry.hinge.rotation, { z: Math.PI - OPEN_TILT, duration: 0.6, delay: 1.3, ease: "power2.inOut", overwrite: true, onStart: () => {
+        while (openFolder === entry && nextPrint < entry.prints.length) entry.prints[nextPrint++].show();
+        sfx.coverOpen({ duration: 0.6 });
+      }, onComplete: () => {
         sfx.flop({ strength: 0.3, recorded: false });
         // laid open on the desk, the edge bounces up off it
         runtime.core.flexSettle(entry.coverFlex, -0.12);

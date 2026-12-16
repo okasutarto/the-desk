@@ -72,7 +72,7 @@ export function createChair(runtime) {
     thread.alphaMap.repeat.set(Math.round(curve.getLength() / STITCH_LENGTH), 1);
     runtime.core.track(thread.alphaMap);
     thread.alphaTest = 0.5;
-    return runtime.core.mesh(new THREE.TubeGeometry(curve, 480, 0.012, 4, true), thread, { outline: 0, cast: false });
+    return runtime.core.mesh(new THREE.TubeGeometry(curve, 300, 0.012, 4, true), thread, { outline: 0, cast: false });
   };
 
   // Under the cushion a black plastic pan, so the seat reads thick, and the tilt mechanism
@@ -164,6 +164,9 @@ export function createChair(runtime) {
     geo.setAttribute("position", new THREE.Float32BufferAttribute(position, 3));
     geo.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
     geo.setIndex(index);
+    // Both faces use a cosine grid. The shadow pass can sample alternate
+    // rows and columns from the bent cushion, keeping all four boundaries.
+    geo.userData.shadowGrid = { cols, rows };
     return { geo, depthAt, halfWidth, height, centre };
   };
 
@@ -235,8 +238,8 @@ export function createChair(runtime) {
     return chairSeam(loop.map(([x, y]) => new THREE.Vector3(x, y + y0, z0(y + y0) + side * (pad.depthAt(x, y, side) + 0.015) + bend(x, y + y0, side))));
   };
   const backPad = pillow(backWidth, BACK_H, backDepth, {
-    cols: 56,
-    rows: 160,
+    cols: 48,
+    rows: 128,
     bulge: (x, h, side) => (side < 0 ? wingSwell(x, h) : 0),
   });
   const chairBack = runtime.core.mesh(bent(backPad.geo, BACK_Y), leather, { outline: 0.06 });
@@ -248,7 +251,7 @@ export function createChair(runtime) {
   // The raised centre panel: between the wings, then filling the headrest, sunk a little into
   // the back's front face
   const CENTRE_H = BACK_H - 0.35;
-  const centrePad = pillow((h) => Math.min(panelEdge(h + 0.12) - 0.02, backWidth(h + 0.12) - 0.2), CENTRE_H, 0.24, { cols: 28, rows: 110 });
+  const centrePad = pillow((h) => Math.min(panelEdge(h + 0.12) - 0.02, backWidth(h + 0.12) - 0.2), CENTRE_H, 0.24, { cols: 28, rows: 96 });
   const centreZ = (y) => -backDepth(y + BACK_H / 2) / 2 + 0.04;
   chairBack.add(runtime.core.mesh(bent(centrePad.geo, BACK_Y + 0.12, centreZ), leatherPanel, { outline: 0.03 }), stitched(centrePad, 0.1, -1, BACK_Y + 0.12, centreZ));
   // the lumbar knob on the left side, a little above the seat
@@ -423,6 +426,8 @@ export function createChair(runtime) {
     gsap.to(chairTop.rotation, { y: chairTop.rotation.y + coast, duration, ease: "power3.out", onComplete: () => rollIn(0.15) });
     if (Math.abs(coast) > 1.5) sfx.patter({ duration: 0.4 });
   }
+  // Include the full swivel radius and the travel of the gas lift.
+  chair.userData.pickBox = new THREE.Box3(new THREE.Vector3(-6, CHAIR_FLOOR - 1, -6), new THREE.Vector3(6, 9, 6));
   runtime.core.register(chair, {
     grabTurn: true,
     onHover: (on) => {

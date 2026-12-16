@@ -698,7 +698,7 @@ export function createWorkstation(runtime) {
     const tweeterFace = turned([[0.245, 0.002], [0.2, -0.004], [0.15, -0.012], [0.112, -0.016]], tweeterFaceMat);
     tweeterFace.name = "tweeter-face";
     tweeterFace.position.set(0, TWEETER_AT, PLATE_TOP);
-    const faceLip = runtime.core.mesh(new THREE.TorusGeometry(0.25, 0.009, 8, 64), speakerRubberMat, { outline: 0 });
+    const faceLip = runtime.core.mesh(new THREE.TorusGeometry(0.25, 0.009, 8, 48), speakerRubberMat, { outline: 0 });
     faceLip.position.set(0, TWEETER_AT, PLATE_TOP);
     const tweeterRing = runtime.core.mesh(new THREE.TorusGeometry(0.104, 0.018, 10, 48), speakerRubberMat, { outline: 0 });
     tweeterRing.position.set(0, TWEETER_AT, PLATE_TOP - 0.014);
@@ -713,14 +713,14 @@ export function createWorkstation(runtime) {
     wooferFrame.name = "woofer-frame";
     wooferFrame.position.z = FACE;
     const FRAME_TOP = FACE + 0.048;
-    const trim = runtime.core.mesh(new THREE.TorusGeometry(0.37, 0.012, 8, 72), speakerRubberMat, { outline: 0 });
+    const trim = runtime.core.mesh(new THREE.TorusGeometry(0.37, 0.012, 8, 48), speakerRubberMat, { outline: 0 });
     trim.position.set(0, WOOFER_AT, FACE + 0.012);
-    const surround = runtime.core.mesh(new THREE.TorusGeometry(0.33, 0.042, 14, 72), speakerRubberMat, { outline: 0 });
+    const surround = runtime.core.mesh(new THREE.TorusGeometry(0.33, 0.042, 14, 48), speakerRubberMat, { outline: 0 });
     surround.name = "driver-surround";
     surround.scale.z = 0.7;
     surround.position.set(0, WOOFER_AT, FACE - 0.01);
     const coneProfile = [[0.3, 0.0], [0.22, -0.04], [0.14, -0.07], [0.11, -0.075]].map(([r, depth]) => new THREE.Vector2(r, depth));
-    const woofer = runtime.core.mesh(new THREE.LatheGeometry(coneProfile, 64), wooferConeMat, { outline: 0 });
+    const woofer = runtime.core.mesh(new THREE.LatheGeometry(coneProfile, 48), wooferConeMat, { outline: 0 });
     woofer.name = "aluminium-cone";
     woofer.rotation.x = Math.PI / 2;
     woofer.position.set(0, WOOFER_AT, FACE - 0.01);

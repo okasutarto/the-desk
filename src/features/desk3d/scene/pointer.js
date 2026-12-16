@@ -15,6 +15,7 @@ export function createPointer(runtime) {
   let raisedTap = null;
   // where the mouse last stood, so hover can be checked again when the scene moves under it
   let mouseAt = null;
+  let hoverPending = false;
 
   const rayFromPointer = (e) => {
     const rect = runtime.core.renderer.domElement.getBoundingClientRect();
@@ -34,8 +35,19 @@ export function createPointer(runtime) {
   };
   // (nor what's registered but kept out of the scene, like the hidden board, badge, clock and
   // painting: never placed, their world matrices stay at the origin, under the keyboard)
-  const inScene = (object) => inside(object, runtime.core.scene);
-  const visibleHits = () => raycaster.intersectObjects(runtime.core.pickables.filter(inScene), true)
+  const bounds = new THREE.Box3();
+  const pickRoot = (object) => {
+    // A registered ancestor already tests its descendants recursively.
+    for (let p = object.parent; p; p = p.parent) {
+      if (p === runtime.core.scene) {
+        const box = object.userData.pickBox;
+        return !box || raycaster.ray.intersectsBox(bounds.copy(box).applyMatrix4(object.matrixWorld));
+      }
+      if (runtime.core.interactive.has(p)) return false;
+    }
+    return false;
+  };
+  const visibleHits = () => raycaster.intersectObjects(runtime.core.pickables.filter(pickRoot), true)
     .filter((h) => -viewPoint.copy(h.point).applyMatrix4(runtime.core.camera.matrixWorldInverse).z >= runtime.core.camera.near)
     .filter((h) => (!runtime.swordEffects.rackPropsHidden || (!inside(h.object, runtime.gauntlet.gauntlet) && !inside(h.object, runtime.handheld.nintendoSwitch) && !inside(h.object, runtime.workstation.monitor))) && (runtime.chair.chair.visible || !inside(h.object, runtime.chair.chair)) && (!runtime.lamp.lampHidden || !inside(h.object, runtime.lamp.lamp)) && (runtime.lamp.familyFrame.visible || !inside(h.object, runtime.lamp.familyFrame)));
   const pick = (e) => {
@@ -237,19 +249,27 @@ export function createPointer(runtime) {
     parallax.ty = ((e.clientY - rect.top) / rect.height - 0.5) * 2;
     if (e.pointerType === "mouse") {
       mouseAt = { clientX: e.clientX, clientY: e.clientY };
-      // Reuse one raycast for hover, prop hotspots and the lanyard hit area.
-      rayFromPointer(e);
-      const hits = visibleHits();
-      setHover(pickHover(e, hits));
-      if (hovered?.onPointer) {
-        const hit = hits[0];
-        hovered.onPointer(runtime.core.entryFor(hit?.object)?.object === hovered.object ? hit : null);
-      }
-      if (lanyardUnder(e, hits)?.strap || hovered?.object === runtime.strawHat.hatPeg) runtime.core.renderer.domElement.style.cursor = "grab";
+      hoverPending = true;
       runtime.mouse.mouseAim.x = runtime.mouse.MOUSE_ORIGIN.x + parallax.tx * 0.6;
       runtime.mouse.mouseAim.z = runtime.mouse.MOUSE_ORIGIN.z + parallax.ty * 0.45;
     }
   };
+  // Drags, taps and pointer capture stay synchronous. Hover uses the latest
+  // position once per rendered frame, even with a high polling rate mouse.
+  function flushHover() {
+    if (!hoverPending) return;
+    hoverPending = false;
+    const e = mouseAt;
+    // Reuse one raycast for hover, prop hotspots and the lanyard hit area.
+    rayFromPointer(e);
+    const hits = visibleHits();
+    setHover(pickHover(e, hits));
+    if (hovered?.onPointer) {
+      const hit = hits[0];
+      hovered.onPointer(runtime.core.entryFor(hit?.object)?.object === hovered.object ? hit : null);
+    }
+    if (lanyardUnder(e, hits)?.strap || hovered?.object === runtime.strawHat.hatPeg) runtime.core.renderer.domElement.style.cursor = "grab";
+  }
   // The pin or strap under the pointer, or the badge itself, on the shots where it's in reach
   // (the overview, the badge close up, and the About board it hangs from)
   function lanyardUnder(e, hits = null) {
@@ -291,6 +311,7 @@ export function createPointer(runtime) {
     return drag;
   }
   const onPointerDown = (e) => {
+    flushHover();
     runtime.core.responsiveUntil = performance.now() + 2000;
     if (shelfDrag || stickyDrag || runtime.aboutBoard.noteDrag || lanyardDrag || hatDrag || chairDrag || e.button !== 0) return;
     downAt = { x: e.clientX, y: e.clientY };
@@ -425,6 +446,7 @@ export function createPointer(runtime) {
     finishChairDrag(e.pointerId);
   };
   const onWindowBlur = () => {
+    hoverPending = false;
     setHover(null);
     finishScreenDrag();
     runtime.workstation.desktop.releaseKeys();
@@ -510,6 +532,7 @@ export function createPointer(runtime) {
   };
   const onPointerLeave = () => {
     if (shelfDrag || runtime.aboutBoard.noteDrag || stickyDrag || chairDrag) return;
+    hoverPending = false;
     mouseAt = null;
     setHover(null);
     parallax.tx = parallax.ty = 0;
@@ -536,6 +559,7 @@ export function createPointer(runtime) {
     onWindowBlur,
     setHover,
     refreshHover,
+    flushHover,
     get shelfDrag() { return shelfDrag; },
     finishStickyDrag,
   };

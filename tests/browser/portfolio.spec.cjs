@@ -62,7 +62,9 @@ test('desk keeps 2D bundles lazy and persists settings across reload and route t
     await page.getByRole('button', { name, exact: true }).click();
     await expect(page.getByRole('button', { name, exact: true })).toHaveAttribute('aria-pressed', 'true');
   }
-  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('desk-settings')).deviceFinishes)).toEqual({ phone: 'glacier', keyboard: 'sakura', mouse: 'magenta' });
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('desk-settings')).deviceFinishes)).toEqual({
+    phone: 'glacier', keyboard: 'sakura', mouse: 'magenta', chair: 'black', headset: 'white', clock: 'blue',
+  });
   await page.reload();
   await enterDesk(page);
   await openSettings(page);
@@ -105,6 +107,48 @@ test('classic deep links and 404 use the lazy shell with local title directives'
   await expect(page.getByRole('heading', { name: 'Page Not Found', exact: true })).toBeVisible();
   await expect(page.locator('nav')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Open chat', exact: true })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test('rain keeps rendering and project paper uploads only while a file is out', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'chromium', 'Measures WebGL2 uploads in desktop Chromium.');
+  const errors = watchErrors(page);
+  await page.addInitScript(() => {
+    localStorage.setItem('desk-settings', JSON.stringify({ time: 'day', rain: 'rain' }));
+    window.sheetUploads = 0;
+    const sheets = new Set();
+    window.residentSheets = () => sheets.size;
+    const gl = WebGL2RenderingContext.prototype;
+    const upload = gl.texSubImage2D;
+    gl.texSubImage2D = function (...args) {
+      const source = args.at(-1);
+      if (source instanceof HTMLCanvasElement && source.width === 1812 && source.height === 1272) {
+        window.sheetUploads++;
+        sheets.add(this.getParameter(this.TEXTURE_BINDING_2D));
+      }
+      return upload.apply(this, args);
+    };
+    const release = gl.deleteTexture;
+    gl.deleteTexture = function (texture) {
+      sheets.delete(texture);
+      return release.call(this, texture);
+    };
+  });
+  await page.goto('/?quality=low');
+  await enterDesk(page);
+  const uploads = () => page.evaluate(() => window.sheetUploads);
+  await page.keyboard.press('4');
+  await expect(page.getByText(/Click a tab, scroll/)).toBeVisible();
+  expect(await uploads()).toBe(0);
+  for (const total of [10, 20]) {
+    await page.keyboard.press('Enter');
+    await expect(page.getByText(/Click the pages to turn/)).toBeVisible();
+    await expect.poll(uploads).toBe(total);
+    await page.keyboard.press('Escape');
+    await expect(page.getByText(/Click a tab, scroll/)).toBeVisible();
+    // The file releases its GPU pages at the end of its flight back into the drawer.
+    await expect.poll(() => page.evaluate(() => window.residentSheets())).toBe(0);
+  }
   expect(errors).toEqual([]);
 });
 

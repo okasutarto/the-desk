@@ -14,7 +14,24 @@ function shadowGeometry(source, simplify) {
   }
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute("position", source.attributes.position);
-  if (source.index) geometry.setIndex(source.index);
+  const grid = source.userData.shadowGrid;
+  if (grid) {
+    const { cols, rows } = grid;
+    const index = [];
+    for (const offset of [0, (cols + 1) * (rows + 1)]) {
+      for (let j = 0; j < rows; j += 2) {
+        for (let i = 0; i < cols; i += 2) {
+          const a = offset + j * (cols + 1) + i;
+          const b = a + Math.min(2, cols - i);
+          const c = a + Math.min(2, rows - j) * (cols + 1);
+          const d = c + b - a;
+          if (offset === 0) index.push(a, c, b, b, c, d);
+          else index.push(a, b, c, b, d, c);
+        }
+      }
+    }
+    geometry.setIndex(index);
+  } else if (source.index) geometry.setIndex(source.index);
   else geometry.setIndex(Array.from({ length: source.attributes.position.count }, (_, i) => i));
   return geometry;
 }
@@ -78,18 +95,31 @@ export function createToonBatch(scene, renderer, track) {
   scene.traverse((object) => {
     const m = object.material;
     if (!object.isMesh || flush.has(object) || object.isSkinnedMesh || object.isInstancedMesh || object.renderOrder !== 0 ||
-      !m?.isMeshToonMaterial || m.side !== THREE.FrontSide || m.shadowSide !== null || m.transparent ||
-      m.opacity !== 1 || !m.depthWrite || !m.depthTest || m.vertexColors || m.emissiveMap || m.normalMap || m.bumpMap ||
+      !(m?.isMeshToonMaterial || m?.isMeshPhongMaterial || m?.isMeshBasicMaterial) ||
+      m.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile || object.onBeforeRender !== THREE.Object3D.prototype.onBeforeRender ||
+      !m.colorWrite || !m.visible || m.envMap || (m.bumpMap && m.isMeshToonMaterial) || m.specularMap || !m.fog || m.blending !== THREE.NormalBlending || m.side !== THREE.FrontSide || m.shadowSide !== null || m.transparent ||
+      m.opacity !== 1 || !m.depthWrite || !m.depthTest || m.vertexColors || m.emissiveMap || m.normalMap ||
       m.alphaTest || m.alphaMap || m.displacementMap || m.lightMap || m.aoMap || m.wireframe || m.flatShading || m.polygonOffset ||
-      (m.map && !object.geometry.attributes.uv) ||
+      ((m.map || m.bumpMap) && !object.geometry.attributes.uv) ||
       object.customDepthMaterial || object.customDistanceMaterial || !object.geometry.attributes.normal || object.geometry.morphAttributes.position?.length) return;
-    const key = `${m.map?.uuid}|${m.gradientMap?.uuid}|${object.receiveShadow}`;
-    if (!kinds.has(key)) kinds.set(key, { map: m.map, gradient: m.gradientMap, receive: object.receiveShadow, objects: [] });
+    // Brushed metal and bumped leather can share a draw when they use the
+    // very same material, including its current finish and specular settings.
+    const shared = m.isMeshPhongMaterial || m.bumpMap ? m : null;
+    const key = shared ? `shared:${m.id}|${object.receiveShadow}` : `${m.type}|${m.map?.uuid}|${m.gradientMap?.uuid}|${object.receiveShadow}`;
+    if (!kinds.has(key)) kinds.set(key, { shared, basic: m.isMeshBasicMaterial, map: m.map, gradient: m.gradientMap, receive: object.receiveShadow, objects: [] });
     kinds.get(key).objects.push(object);
   });
-  const updates = [...kinds.values()]
-    .filter((kind) => !kind.map || kind.objects.length >= MIN_SHARED)
-    .map((kind) => createBatch(scene, track, kind));
+  const selected = [...kinds.values()]
+    .filter((kind) => (!kind.map && !kind.shared && !kind.basic) || kind.objects.length >= MIN_SHARED);
+  const covered = new Set(selected.flatMap((kind) => kind.objects));
+  const extra = [];
+  scene.traverse((o) => {
+    if (o.isMesh && !covered.has(o) && o.castShadow && !o.isInstancedMesh && !o.isSkinnedMesh &&
+      !o.isBatchedMesh && !o.geometry.morphAttributes.position && o.geometry.drawRange.count === Infinity &&
+      o.onBeforeShadow === THREE.Object3D.prototype.onBeforeShadow && plainShadow(o)) extra.push(o);
+  });
+  const updates = selected.map((kind) => createBatch(scene, track, kind));
+  if (extra.length >= MIN_SHARED) updates.push(batchExtraShadows(scene, track, extra));
   const inks = new Map();
   scene.traverse((object) => {
     const m = object.material;
@@ -100,6 +130,9 @@ export function createToonBatch(scene, renderer, track) {
     inks.get(m).push(object);
   });
   inks.forEach((hulls, ink) => updates.push(createOutlineBatch(scene, track, ink, hulls)));
+  // This update precedes both renderer passes. The renderer would otherwise
+  // walk the same world matrices again for the room and once more for overlays.
+  if (updates.length) scene.matrixWorldAutoUpdate = false;
   return () => {
     if (!updates.length) return;
     scene.updateMatrixWorld();
@@ -107,22 +140,141 @@ export function createToonBatch(scene, renderer, track) {
   };
 }
 
-function createBatch(scene, track, { map, gradient, receive, objects }) {
+function createShadows(track, casters) {
+  const shadowMaterial = track(new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false }));
+  const shadowVertices = casters.reduce((n, entry) => n + entry.shadow.attributes.position.count, 0);
+  const shadowIndices = casters.reduce((n, entry) => n + entry.shadow.index.count, 0);
+  const shadows = track(new THREE.BatchedMesh(casters.length, shadowVertices, shadowIndices, shadowMaterial));
+  shadows.castShadow = true;
+  shadows.frustumCulled = shadows.sortObjects = false;
+  shadows.raycast = () => {};
+  const prepareShadow = shadows.onBeforeRender;
+  shadows.onBeforeShadow = (renderer, object, camera, shadowCamera, geometry, material) => {
+    shadows.geometry.setDrawRange(0, Infinity);
+    prepareShadow.call(shadows, renderer, null, shadowCamera, geometry, material);
+  };
+  // r161 sends the multi-draw list even for a zero drawRange. Clear its
+  // count for the colour pass. Each shadow camera rebuilds it above.
+  shadows.onBeforeRender = () => { shadows._multiDrawCount = 0; };
+  return shadows;
+}
+
+// Printed labels, flush panels and leather keep their own colour materials.
+// Their opaque depth passes only need positions, regardless of the texture.
+function plainShadow(o) {
+  const m = o.material;
+  return (m?.isMeshToonMaterial || m?.isMeshBasicMaterial || m?.isMeshPhongMaterial) &&
+    m.side === THREE.FrontSide && m.shadowSide === null && !m.transparent && !m.alphaTest &&
+    !m.displacementMap && !m.wireframe && !m.clipShadows && !o.customDepthMaterial && !o.customDistanceMaterial;
+}
+
+function clearRangesOnUpload(batch) {
+  for (const attribute of Object.values(batch.geometry.attributes)) {
+    attribute?.onUpload(() => attribute.clearUpdateRanges());
+  }
+}
+
+function uploadSlice(batch, id, start, name, source, invalidateBounds = false) {
+  const target = batch.geometry.attributes[name];
+  if (!target || !source) return;
+  const offset = start * target.itemSize;
+  const length = source.count * target.itemSize;
+  const data = source.array.length === length ? source.array : source.array.subarray(0, length);
+  target.array.set(data, offset);
+  target.addUpdateRange(offset, length);
+  target.needsUpdate = true;
+  if (invalidateBounds) {
+    const bound = batch._bounds?.[id];
+    if (bound) bound.boxInitialized = bound.sphereInitialized = false;
+    batch._visibilityChanged = true;
+  }
+}
+
+function batchExtraShadows(scene, track, objects) {
+  let vertexStart = 0;
+  const entries = objects.map((object) => {
+    const shadow = shadowGeometry(object.geometry, false);
+    const start = vertexStart;
+    vertexStart += shadow.attributes.position.count;
+    return {
+      object, source: object.geometry, shadow, start,
+      version: object.geometry.attributes.position.version, matrix: new THREE.Matrix4(),
+    };
+  });
+  const batch = createShadows(track, entries);
+  entries.forEach((e) => { e.id = batch.addGeometry(e.shadow); });
+  clearRangesOnUpload(batch);
+  scene.add(batch);
+  return () => {
+    for (const e of entries) {
+      const o = e.object;
+      o.castShadow = o.geometry !== e.source || !plainShadow(o);
+      let visible = !o.castShadow && o.material.visible && o.layers.isEnabled(0);
+      for (let p = o; p && visible; p = p.parent) visible = p.visible;
+      if (visible !== e.visible) {
+        batch.setVisibleAt(e.id, visible);
+        e.visible = visible;
+      }
+      if (!visible) continue;
+      if (!e.matrix.equals(o.matrixWorld)) {
+        e.matrix.copy(o.matrixWorld);
+        batch.setMatrixAt(e.id, e.matrix);
+      }
+      if (e.version !== e.source.attributes.position.version) {
+        uploadSlice(batch, e.id, e.start, "position", e.source.attributes.position, true);
+        e.version = e.source.attributes.position.version;
+      }
+    }
+  };
+}
+
+// A part's glow is additive in linear colour, independent of the diffuse
+// texture. Keep it separate so a glow tween never changes draw membership.
+function batchGlow(shader) {
+  shader.vertexShader = `attribute vec3 partGlow;
+varying vec3 vPartGlow;
+${shader.vertexShader}`.replace("#include <color_vertex>", "#include <color_vertex>\nvPartGlow = partGlow;");
+  shader.fragmentShader = `varying vec3 vPartGlow;
+${shader.fragmentShader}`.replace("vec3 totalEmissiveRadiance = emissive;", "vec3 totalEmissiveRadiance = vPartGlow;");
+}
+
+function createBatch(scene, track, { shared, basic, map, gradient, receive, objects }) {
+  const lit = !basic && !shared;
+  const glow = new THREE.Color();
   const entries = objects.map((object) => {
     const source = object.geometry;
+    const m = object.material;
+    const count = source.attributes.position.count;
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute("position", source.attributes.position);
     geometry.setAttribute("normal", source.attributes.normal);
-    if (map) geometry.setAttribute("uv", source.attributes.uv);
-    geometry.setAttribute("color", new THREE.BufferAttribute(new Float32Array(source.attributes.position.count * 3), 3));
+    if (map || shared?.bumpMap) geometry.setAttribute("uv", source.attributes.uv);
+    const color = new THREE.Color();
+    if (!shared) {
+      color.copy(m.color);
+      const colors = new THREE.BufferAttribute(new Float32Array(count * 3), 3);
+      for (let i = 0; i < count; i++) colors.setXYZ(i, color.r, color.g, color.b);
+      geometry.setAttribute("color", colors);
+    }
+    const entryGlow = new THREE.Color(0);
+    if (lit) {
+      entryGlow.copy(m.emissive).multiplyScalar(m.emissiveIntensity);
+      const glows = new THREE.BufferAttribute(new Float32Array(count * 3), 3);
+      if (entryGlow.r !== 0 || entryGlow.g !== 0 || entryGlow.b !== 0) {
+        for (let i = 0; i < count; i++) glows.setXYZ(i, entryGlow.r, entryGlow.g, entryGlow.b);
+      }
+      geometry.setAttribute("partGlow", glows);
+    }
     if (source.index) geometry.setIndex(source.index);
-    else geometry.setIndex(Array.from({ length: source.attributes.position.count }, (_, i) => i));
+    else geometry.setIndex(Array.from({ length: count }, (_, i) => i));
     // (printed parts keep their exact shadow; plain rounded boxes cast a plain box's)
     const cast = object.castShadow;
-    const shadow = cast ? shadowGeometry(source, !map) : null;
-    return { object, geometry, cast, shadow, positionVersion: -1, normalVersion: -1, color: new THREE.Color(-1, -1, -1), matrix: new THREE.Matrix4(), visible: null };
+    const shadow = cast ? shadowGeometry(source, lit && !map) : null;
+    return { object, source, geometry, cast, shadow, positionVersion: source.attributes.position.version, normalVersion: source.attributes.normal.version, color, glow: entryGlow, matrix: new THREE.Matrix4(), visible: null };
   });
-  const material = track(new THREE.MeshToonMaterial({ color: 0xffffff, gradientMap: gradient, map, vertexColors: true }));
+  const material = shared || track(basic ? new THREE.MeshBasicMaterial({ map, vertexColors: true }) :
+    new THREE.MeshToonMaterial({ gradientMap: gradient, map, vertexColors: true }));
+  if (lit) material.onBeforeCompile = batchGlow;
   const vertices = entries.reduce((n, entry) => n + entry.geometry.attributes.position.count, 0);
   const indices = entries.reduce((n, entry) => n + entry.geometry.index.count, 0);
   const batch = track(new THREE.BatchedMesh(entries.length, vertices, indices, material));
@@ -145,72 +297,119 @@ function createBatch(scene, track, { map, gradient, receive, objects }) {
       return p.material.id - q.material.id || a.z - b.z || p.id - q.id;
     });
   };
+  // Reuse the sorted ranges only for an unchanged camera and unchanged
+  // membership, transforms, material order and bounds.
+  const previous = new THREE.Matrix4();
+  const view = new THREE.Matrix4();
+  const prepare = batch.onBeforeRender;
+  let dirty = true;
+  batch.onBeforeRender = function (renderer, scene, camera, geometry, material) {
+    view.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    if (!dirty && previous.equals(view)) return;
+    prepare.call(this, renderer, scene, camera, geometry, material);
+    previous.copy(view);
+    dirty = false;
+  };
   const casters = entries.filter((entry) => entry.cast);
   let shadows = null;
   if (casters.length) {
-    const shadowMaterial = track(new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false }));
-    const shadowVertices = casters.reduce((n, entry) => n + entry.shadow.attributes.position.count, 0);
-    const shadowIndices = casters.reduce((n, entry) => n + entry.shadow.index.count, 0);
-    shadows = track(new THREE.BatchedMesh(casters.length, shadowVertices, shadowIndices, shadowMaterial));
-    shadows.castShadow = true;
-    shadows.frustumCulled = shadows.sortObjects = false;
-    shadows.raycast = () => {};
-    const prepareShadow = shadows.onBeforeRender;
-    shadows.onBeforeShadow = (renderer, object, camera, shadowCamera, geometry, material) => {
-      shadows.geometry.setDrawRange(0, Infinity);
-      prepareShadow.call(shadows, renderer, null, shadowCamera, geometry, material);
-    };
-    shadows.onBeforeRender = () => shadows.geometry.setDrawRange(0, 0);
+    shadows = createShadows(track, casters);
   }
+  let vertexStart = 0;
+  let shadowStart = 0;
   entries.forEach((entry) => {
+    entry.start = vertexStart;
+    vertexStart += entry.geometry.attributes.position.count;
     entry.id = batch.addGeometry(entry.geometry);
     // (three keeps each part's place in the batch's buffers private; it never moves)
     byStart.set(batch._drawRanges[entry.id].start, entry.object);
-    if (entry.cast) entry.shadowId = shadows.addGeometry(entry.shadow);
+    if (entry.cast) {
+      entry.shadowStart = shadowStart;
+      shadowStart += entry.shadow.attributes.position.count;
+      entry.shadowId = shadows.addGeometry(entry.shadow);
+    }
   });
+  clearRangesOnUpload(batch);
+  if (shadows) clearRangesOnUpload(shadows);
   scene.add(batch);
   if (shadows) scene.add(shadows);
+  // A tint change does not move vertices. Upload only its attribute slice,
+  // retaining the local copy for a later geometry refresh (e.g. flexing paper).
+  function paint(entry, name, value) {
+    const local = entry.geometry.attributes[name];
+    for (let i = 0; i < local.count; i++) local.setXYZ(i, value.r, value.g, value.b);
+    uploadSlice(batch, entry.id, entry.start, name, local);
+  }
   return () => {
     entries.forEach((entry) => {
       const { object, geometry, id } = entry;
       const m = object.material;
-      // Animated emissive surfaces use their original material for as long as they glow.
-      const supported = m.isMeshToonMaterial && m.map === map && m.gradientMap === gradient && !m.emissiveMap && !m.transparent && m.opacity === 1 &&
-        m.emissive.r === 0 && m.emissive.g === 0 && m.emissive.b === 0 && object.castShadow === entry.cast && object.receiveShadow === receive;
+      const supported = (shared ? m === shared :
+        (basic ? m.isMeshBasicMaterial : m.isMeshToonMaterial && m.gradientMap === gradient) &&
+        m.map === map && !m.emissiveMap && !m.bumpMap && !m.vertexColors) &&
+        !m.transparent && m.opacity === 1 && object.castShadow === entry.cast && object.receiveShadow === receive;
+      if (entry.material !== m) {
+        entry.material = m;
+        dirty = true;
+      }
       object.layers.enable(2);
       if (supported) object.layers.disable(0);
       else object.layers.enable(0);
       let visible = m.visible && supported;
       for (let parent = object; parent && visible; parent = parent.parent) visible = parent.visible;
       if (visible !== entry.visible) {
+        dirty = true;
         batch.setVisibleAt(id, visible);
         if (entry.cast) shadows.setVisibleAt(entry.shadowId, visible);
         entry.visible = visible;
       }
       if (!supported) return;
       if (!entry.matrix.equals(object.matrixWorld)) {
+        dirty = true;
         entry.matrix.copy(object.matrixWorld);
         batch.setMatrixAt(id, entry.matrix);
         if (entry.cast) shadows.setMatrixAt(entry.shadowId, entry.matrix);
       }
-      let changed = false;
-      if (!entry.color.equals(m.color)) {
-        entry.color.copy(m.color);
-        const colors = geometry.attributes.color;
-        for (let i = 0; i < colors.count; i++) colors.setXYZ(i, m.color.r, m.color.g, m.color.b);
-        changed = true;
+      if (!shared && !entry.color.equals(m.color)) paint(entry, "color", entry.color.copy(m.color));
+      if (lit) {
+        glow.copy(m.emissive).multiplyScalar(m.emissiveIntensity);
+        if (!entry.glow.equals(glow)) paint(entry, "partGlow", entry.glow.copy(glow));
       }
       const source = object.geometry.attributes;
-      if (changed || source.position.version !== entry.positionVersion || source.normal.version !== entry.normalVersion) {
+      if (object.geometry !== entry.source) {
+        dirty = true;
+        entry.source = object.geometry;
+        geometry.setAttribute("position", source.position);
+        geometry.setAttribute("normal", source.normal);
         batch.setGeometryAt(id, geometry);
-        if (entry.cast && source.position.version !== entry.positionVersion) {
-          const next = shadowGeometry(object.geometry, !map);
+        if (entry.cast) {
+          const next = shadowGeometry(object.geometry, lit && !map);
           shadows.setGeometryAt(entry.shadowId, next);
           entry.shadow.dispose();
           entry.shadow = next;
         }
         entry.positionVersion = source.position.version;
         entry.normalVersion = source.normal.version;
+      } else {
+        if (source.position.version !== entry.positionVersion) {
+          dirty = true;
+          uploadSlice(batch, id, entry.start, "position", source.position, true);
+          if (entry.cast) {
+            if (entry.shadow.attributes.position === source.position) {
+              uploadSlice(shadows, entry.shadowId, entry.shadowStart, "position", source.position, true);
+            } else {
+              const next = shadowGeometry(object.geometry, lit && !map);
+              shadows.setGeometryAt(entry.shadowId, next);
+              entry.shadow.dispose();
+              entry.shadow = next;
+            }
+          }
+          entry.positionVersion = source.position.version;
+        }
+        if (source.normal.version !== entry.normalVersion) {
+          uploadSlice(batch, id, entry.start, "normal", source.normal);
+          entry.normalVersion = source.normal.version;
+        }
       }
     });
   };
@@ -220,14 +419,17 @@ function createBatch(scene, track, { map, gradient, receive, objects }) {
 // (its width, the screen size, its colour), so it draws exactly what each hull would. Hulls are
 // all the same black, so the order they're drawn in can't change a pixel.
 function createOutlineBatch(scene, track, ink, hulls) {
+  let vertexStart = 0;
   const entries = hulls.map((hull) => {
     const source = hull.geometry;
+    const start = vertexStart;
+    vertexStart += source.attributes.position.count;
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute("position", source.attributes.position);
     geometry.setAttribute("normal", source.attributes.normal);
     if (source.index) geometry.setIndex(source.index);
     else geometry.setIndex(Array.from({ length: source.attributes.position.count }, (_, i) => i));
-    return { hull, source, geometry, positionVersion: source.attributes.position.version, normalVersion: source.attributes.normal.version, matrix: new THREE.Matrix4(), visible: null };
+    return { hull, source, geometry, start, positionVersion: source.attributes.position.version, normalVersion: source.attributes.normal.version, matrix: new THREE.Matrix4(), visible: null };
   });
   const material = track(new THREE.ShaderMaterial({ uniforms: ink.uniforms, vertexShader: ink.vertexShader, fragmentShader: ink.fragmentShader, side: ink.side }));
   const vertices = entries.reduce((n, entry) => n + entry.geometry.attributes.position.count, 0);
@@ -237,6 +439,7 @@ function createOutlineBatch(scene, track, ink, hulls) {
   batch.frustumCulled = batch.sortObjects = false;
   batch.raycast = () => {};
   entries.forEach((entry) => (entry.id = batch.addGeometry(entry.geometry)));
+  clearRangesOnUpload(batch);
   scene.add(batch);
   return () => {
     entries.forEach((entry) => {
@@ -256,9 +459,12 @@ function createOutlineBatch(scene, track, ink, hulls) {
         batch.setMatrixAt(id, entry.matrix);
       }
       const source = hull.geometry.attributes;
-      if (source.position.version !== entry.positionVersion || source.normal.version !== entry.normalVersion) {
-        batch.setGeometryAt(id, entry.geometry);
+      if (source.position.version !== entry.positionVersion) {
+        uploadSlice(batch, id, entry.start, "position", source.position, true);
         entry.positionVersion = source.position.version;
+      }
+      if (source.normal.version !== entry.normalVersion) {
+        uploadSlice(batch, id, entry.start, "normal", source.normal);
         entry.normalVersion = source.normal.version;
       }
     });

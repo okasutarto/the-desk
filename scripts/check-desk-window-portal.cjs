@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
+const THREE = require('three');
 
 const viewSource = fs.readFileSync(path.join(__dirname, '../src/features/desk3d/textures/windowView.js'), 'utf8');
 const roomSource = fs.readFileSync(path.join(__dirname, '../src/features/desk3d/scene/room.js'), 'utf8');
@@ -41,8 +42,12 @@ for (const time of ['morning', 'day', 'evening', 'night']) {
     const far = recorder();
     const near = recorder();
     drawWindowView(all.ctx, 1500, 1120, opts);
-    drawWindowView(far.ctx, 1500, 1120, { ...opts, layer: 'back' });
-    drawWindowView(near.ctx, 1500, 1120, { ...opts, layer: 'front', under: {} });
+    scratch.calls.length = 0;
+    drawWindowView(far.ctx, 1500, 1120, { ...opts, front: near.ctx });
+    if (rain) {
+      const sources = scratch.calls.filter(([key]) => key === 'drawImage').map(([, canvas]) => canvas);
+      assert.deepEqual(sources, [far.ctx.canvas, near.ctx.canvas], 'rain refracts both real layers once');
+    }
     [all, far, near].forEach((r) => assert.equal(r.depth(), 0, `${time}: canvas state balanced`));
     // the pane sits inside the margin: everything is shifted in by the margin's width
     const shift = far.calls.find(([k]) => k === 'translate');
@@ -57,18 +62,70 @@ for (const time of ['morning', 'day', 'evening', 'night']) {
 }
 
 // The room paints both layers into the one view, and the shader reads it by screen position
-assert.match(roomSource, /layer: "back"/, 'the far layer is painted');
-assert.match(roomSource, /layer: "front", under: viewFar\.canvas/, 'the near layer refracts the far one in its raindrops');
+assert.match(roomSource, /drawWindowView\(viewFar.ctx, viewW, viewH, .*front: viewNear.ctx/, 'one paint for both layers');
 assert.match(roomSource, /replace\("#include <project_vertex>"/, 'the vertex shader works out the portal coordinates');
 assert.match(roomSource, /replace\("#include <map_fragment>"/, 'the fragment shader lays the near layer over the far one');
 assert.match(roomSource, /mvPosition\.xy - portalCentre/, 'looked up by where each point sits on screen, not on the glass');
-assert.match(roomSource, /uPortalDepth: \{ value: new THREE\.Vector2\(([\d.]+), ([\d.]+)\) \}/, 'each layer has its own depth');
-const [, farDepth, nearDepth] = roomSource.match(/uPortalDepth: \{ value: new THREE\.Vector2\(([\d.]+), ([\d.]+)\) \}/).map(Number);
-const [, reachX, reachY] = roomSource.match(/uPortalReach: \{ value: new THREE\.Vector2\(([\d.]+), ([\d.]+)\) \}/).map(Number);
+assert.match(roomSource, /const portalDepth = new THREE\.Vector2\(([\d.]+), ([\d.]+)\)/, 'each layer has its own depth');
+const [, farDepth, nearDepth] = roomSource.match(/const portalDepth = new THREE\.Vector2\(([\d.]+), ([\d.]+)\)/).map(Number);
+const [, reachX, reachY] = roomSource.match(/const portalReach = new THREE\.Vector2\(([\d.]+), ([\d.]+)\)/).map(Number);
 const [, marginX, marginY] = roomSource.match(/const VIEW_MARGIN = \[([\d.]+), ([\d.]+)\]/).map(Number);
 assert.ok(farDepth > nearDepth, 'the far layer slides further behind the frame than the near one');
 assert.ok(farDepth * reachX < marginX && farDepth * reachY < marginY, 'the furthest slide stays inside the painted margin');
 assert.match(roomSource, /const windowView = portalView;/, 'the room still hands the view on as windowView');
+
+// Run the upload callback across a camera cut and the normal 30 Hz repaint.
+// Every corner sampled by the vertex shader must have fresh texels at both depths.
+{
+  const viewW = 1512, viewH = 1164;
+  const GLASS = { x: 2.8, y: 2.425 };
+  const portalView = { modelViewMatrix: new THREE.Matrix4(), userData: {} };
+  const viewMaterial = {};
+  const canvasTexture = () => ({ canvas: {}, ctx: { drawImage() {} }, texture: {} });
+  const viewFar = canvasTexture(), viewNear = canvasTexture();
+  let draws = 0, uploads = 0;
+  const renderer = {
+    capabilities: { isWebGL2: true },
+    getDrawingBufferSize(size) { size.set(2880, 1800); },
+    copyTextureToTexture(offset, patch) {
+      uploads++;
+      assert.ok(offset.x >= 0 && offset.y >= 0 && offset.x + patch.image.width <= viewW && offset.y + patch.image.height <= viewH);
+    },
+  };
+  const code = roomSource.slice(roomSource.indexOf('  const patch = canvasTexture('), roomSource.indexOf('  runtime.core.redrawers.push'));
+  vm.runInNewContext(code, {
+    THREE, portalView, viewMaterial, viewFar, viewNear, viewW, viewH, VIEW_PX: 150, GLASS,
+    portalReach: new THREE.Vector2(reachX, reachY), portalDepth: new THREE.Vector2(farDepth, nearDepth),
+    dayPart: () => 'day', outside: {}, VIEW_MARGIN: [marginX, marginY], easeViewGrade() {},
+    drawWindowView() { draws++; }, runtime: { core: { track() {} } },
+    canvasTexture() { const patch = canvasTexture(); patch.texture.image = patch.canvas; return patch; },
+  });
+  const render = () => viewMaterial.onBeforeRender(renderer, null, { top: 6, bottom: -6, zoom: 1 });
+  render();
+  assert.ok(viewFar.texture.needsUpdate && viewNear.texture.needsUpdate, 'first upload is complete');
+  portalView.userData.tex.redraw();
+  render();
+  assert.equal(uploads, 2);
+  render();
+  assert.equal(uploads, 2, 'a stationary view reuses its patches between paints');
+  for (const angle of [-1.2, -0.7, 0, 0.65, 1.2]) {
+    const m = portalView.modelViewMatrix.makeRotationFromEuler(new THREE.Euler(-0.35, angle, 0));
+    render();
+    const look = new THREE.Vector3(0, 0, -1).transformDirection(m.clone().transpose());
+    for (const [layer, depth] of [[viewFar, farDepth], [viewNear, nearDepth]]) {
+      const { left, right, bottom, top } = layer.patch;
+      for (const x of [-GLASS.x, GLASS.x]) for (const y of [-GLASS.y, GLASS.y]) {
+        const point = new THREE.Vector3(x, y, 0).applyMatrix4(m);
+        const slide = (v, reach) => THREE.MathUtils.clamp(v / Math.max(-look.z, 0.2), -reach, reach) * depth;
+        const u = THREE.MathUtils.clamp(viewW / 2 + 150 * (point.x + 2 * GLASS.x * slide(look.x, reachX)), 0, viewW);
+        const v = THREE.MathUtils.clamp(viewH / 2 + 150 * (point.y + 2 * GLASS.y * slide(look.y, reachY)), 0, viewH);
+        assert.ok(u >= left && u <= right && v >= bottom && v <= top, 'the patch includes every visible corner');
+      }
+    }
+  }
+  assert.equal(draws, 2, 'camera changes reuse the latest painting');
+  assert.ok(uploads > 2, 'a camera cut refreshes the newly exposed area');
+}
 
 // Painted in the room's calm style and graded to the room's light, least of all by day
 assert.match(roomSource, /margin: VIEW_MARGIN, calm: true/, 'the room paints the view in the calm style');
@@ -90,6 +147,31 @@ assert.equal(calm.depth(), 0, 'calm: canvas state balanced');
 const offsets = (calls) => calls.filter(([k, x, y]) => k === 'translate' && x > 0 && x === y && x < 10).length;
 assert.ok(offsets(calm.calls) < offsets(classic.calls), 'calm drops the hard offset shadows');
 assert.ok(drawn(calm.calls) < drawn(classic.calls), 'calm paints less: no rays, no shadow copies');
+
+// Static plates (hills, village, near shore) cache across frames and invalidate on mood/rain changes
+{
+  const plates = [];
+  class MockPath2D { moveTo() {} lineTo() {} bezierCurveTo() {} closePath() {} }
+  const makeSized = (w, h) => {
+    const rec = recorder();
+    rec.ctx.canvas.width = w;
+    rec.ctx.canvas.height = h;
+    return rec;
+  };
+  const { drawWindowView: cachedDraw } = vm.runInNewContext(viewSource.replace(/export /g, '') + '; ({ drawWindowView })', {
+    Path2D: MockPath2D,
+    document: { createElement: () => { const p = makeSized(0, 0); plates.push(p); return { get width() { return p.ctx.canvas.width; }, set width(v) { p.ctx.canvas.width = v; }, get height() { return p.ctx.canvas.height; }, set height(v) { p.ctx.canvas.height = v; }, getContext: () => p.ctx }; } },
+  });
+  const far1 = makeSized(960, 600), near1 = makeSized(960, 600);
+  cachedDraw(far1.ctx, 960, 600, { t: 1, time: 'day', calm: true, front: near1.ctx });
+  const firstPlateOps = plates.reduce((n, p) => n + p.calls.length, 0);
+  assert.ok(firstPlateOps > 100, 'first frame rasterizes static landscape plates');
+  const far2 = makeSized(960, 600), near2 = makeSized(960, 600);
+  cachedDraw(far2.ctx, 960, 600, { t: 2, time: 'day', calm: true, front: near2.ctx });
+  assert.equal(plates.reduce((n, p) => n + p.calls.length, 0), firstPlateOps, 'subsequent frames reuse cached plates without re-stroking');
+  cachedDraw(far2.ctx, 960, 600, { t: 3, time: 'night', calm: true, front: near2.ctx });
+  assert.ok(plates.reduce((n, p) => n + p.calls.length, 0) > firstPlateOps, 'mood change invalidates static plates');
+}
 
 
 console.log('Window portal: two layers with a margin, split painting, screen-space lookup, slides inside the margin, calm style and grade passed.');

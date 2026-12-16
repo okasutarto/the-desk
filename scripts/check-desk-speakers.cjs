@@ -62,6 +62,8 @@ speakers.forEach((speaker, index) => {
   assert.equal(speaker.group.children.filter(part => part.name === 'brass-foot').length, 4, 'four brass feet');
   assert.ok(speaker.group.getObjectByName('rear-bass-port'));
   assert.equal(speaker.woofer.geometry.type, 'LatheGeometry');
+  assert.equal(speaker.woofer.geometry.parameters.segments, 48);
+  assert.equal(front.getObjectByName('driver-surround').geometry.parameters.tubularSegments, 48);
   const normals = speaker.woofer.geometry.attributes.normal;
   assert.ok(Array.from({ length: normals.count }, (_, i) => normals.getY(i)).some(y => y > 0.5), 'cone faces listener');
   const knobs = speaker.group.children.filter(part => part.name === 'rear-knob');

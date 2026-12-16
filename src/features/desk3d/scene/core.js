@@ -17,7 +17,7 @@ export function createCore(runtime) {
   const previewRain = rainParam === null ? null : THREE.MathUtils.clamp(Number(rainParam) || 0, 0, 1);
   let responsiveUntil = 0;
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  // The first resize sets size and density together, before compiling or rendering.
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.shadowMap.enabled = benchmark !== "no-shadows";
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -187,37 +187,53 @@ export function createCore(runtime) {
   // Cards, labels and bubbles drawn over everything (no depth test) skip the composer and are
   // laid on top afterwards, so the occlusion never shades them
   const overlays = [];
-  const overlaySet = new Set();
-  function renderFrame() {
+  const overlayRoots = [];
+  let indexed = false;
+  function registerOverlay(o) {
+    o.traverse((part) => part.layers.enable(1));
+    overlayRoots.push(o);
+  }
+  let queryRound = null;
+  function renderFrame(round = null) {
+    // A probe needs raw whole frames. Pass timings and their moving averages
+    // resume afterwards. Never charge a late result to a different AO setting.
+    const split = round ? null : passTimer;
+    let sample = null;
     const started = performance.now();
     if (perfParams.has("perf")) renderer.info.reset();
     if (gpuQuery && gl.getQueryParameter(gpuQuery, gl.QUERY_RESULT_AVAILABLE)) {
       if (!gl.getParameter(gpuTimer.GPU_DISJOINT_EXT)) {
         const elapsed = gl.getQueryParameter(gpuQuery, gl.QUERY_RESULT) / 1e6;
+        if (round && queryRound === round && elapsed > 0) sample = elapsed;
         gpuMs = gpuMs === null ? elapsed : gpuMs + (elapsed - gpuMs) * 0.1;
       }
       gl.deleteQuery(gpuQuery);
       gpuQuery = null;
     }
-    const measuring = gpuTimer && !gpuQuery && !passTimer;
-    passTimer?.frame();
+    const measuring = gpuTimer && !gpuQuery && !split;
+    split?.frame();
     if (measuring) {
+      queryRound = round;
       gpuQuery = gl.createQuery();
       gl.beginQuery(gpuTimer.TIME_ELAPSED_EXT, gpuQuery);
     }
     overlays.length = 0;
-    overlaySet.clear();
-    scene.traverseVisible((o) => {
-      // Lights are filtered by the camera's layers, so the overlay pass (layer 1) would set up
-      // an empty light state and the next frame's full one: two changes a frame, and every lit
-      // material re-checked for its program. Lit on layer 1 too, both passes share one state.
-      if (o.isLight) o.layers.enable(1);
-      if (o.material?.depthTest !== false) return;
-      for (let p = o.parent; p; p = p.parent) if (overlaySet.has(p)) return;
-      overlaySet.add(o);
-      o.traverse((part) => part.layers.enable(1));
-      overlays.push(o);
-    });
+    // Index after assembly, including initially hidden lights and cards.
+    // The sword's pooled sparks register themselves when first allocated.
+    if (!indexed) {
+      scene.traverse((o) => {
+        if (o.isLight) o.layers.enable(1);
+        if (o.material?.depthTest !== false) return;
+        for (let p = o.parent; p; p = p.parent) if (p.material?.depthTest === false) return;
+        registerOverlay(o);
+      });
+      indexed = true;
+    }
+    for (const o of overlayRoots) {
+      let p = o;
+      while (p && p !== scene && p.visible) p = p.parent;
+      if (p === scene) overlays.push(o);
+    }
     overlays.forEach((o) => (o.visible = false));
     // the composer's targets swap during a frame; the scene always lands in its read buffer
     useFrameDepth();
@@ -229,7 +245,7 @@ export function createCore(runtime) {
       const background = scene.background;
       camera.layers.set(1);
       scene.background = null;
-      passTimer?.begin("overlays");
+      split?.begin("overlays");
       // the lights now in this pass mustn't redraw shadow maps the scene already has
       renderer.shadowMap.autoUpdate = false;
       renderer.render(scene, camera);
@@ -239,13 +255,14 @@ export function createCore(runtime) {
       renderer.autoClear = true;
     }
     if (measuring) gl.endQuery(gpuTimer.TIME_ELAPSED_EXT);
-    if (passTimer) {
-      passTimer.finish();
-      if (passTimer.total !== null) gpuMs = passTimer.total;
+    if (split) {
+      split.finish();
+      if (split.total !== null) gpuMs = split.total;
     }
     renderMs += (performance.now() - started - renderMs) * 0.1;
     drawCalls += (renderer.info.render.calls - drawCalls) * 0.1;
     triangles += (renderer.info.render.triangles - triangles) * 0.1;
+    return sample;
   }
 
   // Daylight enters from the upper panes of the left window, across the desk.
@@ -364,9 +381,11 @@ export function createCore(runtime) {
     refreshAO,
     updatePaperFlex,
     renderFrame,
+    registerOverlay,
     standbyPass,
     bubbleTimers,
     disposables,
+    canTimeGpu: !!gpuTimer,
     get gpuQuery() { return gpuQuery; },
     gl,
   };

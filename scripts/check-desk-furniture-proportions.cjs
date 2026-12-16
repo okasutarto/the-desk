@@ -80,6 +80,8 @@ for (const sink of [0, -0.35]) for (let angle = 0; angle < Math.PI * 2; angle +=
   chairTop.position.y = sink;
   chairTop.rotation.y = angle;
   scene.updateMatrixWorld(true);
+  const pickBox = chair.userData.pickBox.clone().applyMatrix4(chair.matrixWorld);
+  assert.ok(pickBox.containsBox(new THREE.Box3().setFromObject(chair, true)), 'pointer bounds include the spinning chair');
   assert.ok(!new THREE.Box3().setFromObject(chairTop, true).intersectsBox(deskBox), 'spinning chair clears tabletop');
 }
 chair.position.z = REST_Z;
