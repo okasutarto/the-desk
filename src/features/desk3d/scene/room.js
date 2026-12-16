@@ -473,6 +473,8 @@ export function createRoom(runtime) {
     viewGrade.uGradeAmount.value += (amount - viewGrade.uGradeAmount.value) * k;
     viewGrade.uGradeSaturation.value += (saturation - viewGrade.uGradeSaturation.value) * k;
   };
+  const portalDepth = new THREE.Vector2(0.35, 0.1);
+  const portalReach = new THREE.Vector2(1, 0.45);
   viewMaterial.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, viewGrade, {
       uPortalNear: { value: viewNear.texture },
@@ -480,8 +482,8 @@ export function createRoom(runtime) {
       uPortalMargin: { value: new THREE.Vector2(...VIEW_MARGIN) },
       // how far each layer slides per unit of the camera's slant across the window, and the
       // most slant it follows (so neither runs off its margin)
-      uPortalDepth: { value: new THREE.Vector2(0.35, 0.1) },
-      uPortalReach: { value: new THREE.Vector2(1, 0.45) },
+      uPortalDepth: { value: portalDepth },
+      uPortalReach: { value: portalReach },
     });
     shader.vertexShader = `uniform vec2 uPortalPlane;
 uniform vec2 uPortalDepth;
@@ -514,15 +516,61 @@ ${shader.fragmentShader}`.replace("#include <map_fragment>", `vec2 portalPad = 1
   };
   viewMaterial.customProgramCacheKey = () => "window-portal";
   const portalView = new THREE.Mesh(runtime.core.track(new THREE.PlaneGeometry(GLASS.x * 2, GLASS.y * 2)), viewMaterial);
+  // Keep both full-sized textures and their original mip chains. Only copy
+  // the rectangle the shader can sample, with room for trilinear filtering.
+  // Recheck on every render: a camera cut can precede the next 30 Hz paint.
+  const patch = canvasTexture(1, 1);
+  runtime.core.track(patch.texture);
+  const offset = new THREE.Vector2();
+  const pixelSize = new THREE.Vector2();
+  let viewDirty = true;
   portalView.userData.tex = {
     redraw() {
-      const look = { ...outside, time: dayPart(), margin: VIEW_MARGIN, calm: true };
       easeViewGrade(dayPart());
-      drawWindowView(viewFar.ctx, viewW, viewH, { ...look, layer: "back" });
-      drawWindowView(viewNear.ctx, viewW, viewH, { ...look, layer: "front", under: viewFar.canvas });
-      viewFar.texture.needsUpdate = true;
-      viewNear.texture.needsUpdate = true;
+      viewDirty = true;
     },
+  };
+  viewMaterial.onBeforeRender = (renderer, scene, camera) => {
+    if (viewDirty) {
+      drawWindowView(viewFar.ctx, viewW, viewH, { ...outside, time: dayPart(), margin: VIEW_MARGIN, calm: true, front: viewNear.ctx });
+    }
+    const m = portalView.modelViewMatrix.elements;
+    const scale = Math.hypot(m[0], m[1], m[2]);
+    const z = Math.max(m[10], 0.2 * scale);
+    const slantX = THREE.MathUtils.clamp(-m[2] / z, -portalReach.x, portalReach.x);
+    const slantY = THREE.MathUtils.clamp(-m[6] / z, -portalReach.y, portalReach.y);
+    renderer.getDrawingBufferSize(pixelSize);
+    const texels = VIEW_PX * (camera.top - camera.bottom) / (camera.zoom * Math.max(1, pixelSize.y) * scale);
+    const pad = Math.max(16, Math.ceil(texels * 4));
+    // The projected half-extents of the four corners in the shader's portalUv.
+    const halfW = (Math.abs(m[0]) * GLASS.x + Math.abs(m[4]) * GLASS.y) * VIEW_PX / scale;
+    const halfH = (Math.abs(m[1]) * GLASS.x + Math.abs(m[5]) * GLASS.y) * VIEW_PX / scale;
+    const width = Math.min(viewW, 64 * Math.ceil((halfW + pad * 2) / 32));
+    const height = Math.min(viewH, 64 * Math.ceil((halfH + pad * 2) / 32));
+    function upload(layer, depth) {
+      const x = viewW / 2 + slantX * depth * GLASS.x * 2 * VIEW_PX;
+      const y = viewH / 2 + slantY * depth * GLASS.y * 2 * VIEW_PX;
+      const last = layer.patch;
+      if (!viewDirty && last &&
+        last.left <= Math.max(0, x - halfW - pad) && last.right >= Math.min(viewW, x + halfW + pad) &&
+        last.bottom <= Math.max(0, y - halfH - pad) && last.top >= Math.min(viewH, y + halfH + pad)) return;
+      if (!last || !renderer.capabilities.isWebGL2 || width * height > viewW * viewH * 0.8) {
+        layer.texture.needsUpdate = true;
+        layer.patch = { left: 0, bottom: 0, right: viewW, top: viewH };
+        return;
+      }
+      if (patch.canvas.width !== width) patch.canvas.width = width;
+      if (patch.canvas.height !== height) patch.canvas.height = height;
+      offset.set(THREE.MathUtils.clamp(Math.round(x - width / 2), 0, viewW - width),
+        THREE.MathUtils.clamp(Math.round(y - height / 2), 0, viewH - height));
+      patch.ctx.globalCompositeOperation = "copy";
+      patch.ctx.drawImage(layer.canvas, offset.x, viewH - offset.y - height, width, height, 0, 0, width, height);
+      renderer.copyTextureToTexture(offset, patch.texture, layer.texture);
+      layer.patch = { left: offset.x, bottom: offset.y, right: offset.x + width, top: offset.y + height };
+    }
+    upload(viewFar, portalDepth.x);
+    upload(viewNear, portalDepth.y);
+    viewDirty = false;
   };
   runtime.core.redrawers.push(() => portalView.userData.tex.redraw());
   // Keep the animated view at the same cadence in overview and close-up.

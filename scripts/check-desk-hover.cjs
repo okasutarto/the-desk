@@ -73,3 +73,30 @@ assert.deepEqual(calls, ['release', 'action']);
 const hotspotAt = vm.runInNewContext(section('  function hotspotAt', '  function runHotspot') + '; hotspotAt');
 assert.equal(hotspotAt(undefined), null, 'sticky-note clicks may arrive without a surface hit');
 console.log('Hover spring stability, paper clearance, held-ticket isolation, key targeting and click cleanup passed.');
+
+// Drive the pointer factory with an empty scene so only hover scheduling is measured.
+{
+  const code = require('node:fs').readFileSync(require.resolve('../src/features/desk3d/scene/pointer.js'), 'utf8');
+  const rays = [];
+  class Raycaster extends THREE.Raycaster {
+    intersectObjects() { rays.push(this.ray.origin.x); return []; }
+  }
+  const create = vm.runInNewContext(code.replace(/^import .*;$/gm, '').replace('export function', 'function') + '; createPointer',
+    { THREE: { ...THREE, Raycaster }, performance });
+  const domElement = { style: {}, getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }) };
+  const pointer = create({
+    core: { renderer: { domElement }, camera: new THREE.OrthographicCamera(-1, 1, 1, -1), pickables: [] },
+    aboutBoard: { aboutBoard: new THREE.Group() }, camera: { focus: { name: 'projects' } },
+    mouse: { MOUSE_ORIGIN: { x: 0, z: 0 }, mouseAim: {} }, strawHat: { hatPeg: {} },
+  });
+  const move = clientX => pointer.onPointerMove({ pointerType: 'mouse', pointerId: 1, clientX, clientY: 50 });
+  for (let x = 1; x <= 75; x++) move(x);
+  assert.equal(rays.length, 0);
+  pointer.flushHover();
+  pointer.flushHover();
+  assert.deepEqual(rays, [0.5], 'one raycast at the latest pointer position');
+  move(25);
+  pointer.onPointerLeave();
+  pointer.flushHover();
+  assert.equal(rays.length, 1, 'leaving cancels the pending hover');
+}

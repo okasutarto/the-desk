@@ -9,7 +9,7 @@ let clicks = 0;
 let moves = 0;
 let hidden = 0;
 const ctx = vm.createContext({
-  performance, responsiveUntil: 0,
+  performance, responsiveUntil: 0, flushHover() {},
   THREE, shelfLook: 1.7, focus: { name: 'shelf' }, viewH: 12, userView: { zoom: 1 }, cam: { zoom: 2 }, container: { clientHeight: 600 },
   shelfBubble: { hide() { hidden++; } }, applyShot() { moves++; },
   finishScreenDrag: () => null, screenDrag: null, chairDrag: null, downAt: null, stickyDrag: null, noteDrag: null, lanyardDrag: null, raisedTap: null, hatDrag: null,

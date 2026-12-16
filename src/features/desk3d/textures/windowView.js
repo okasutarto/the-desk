@@ -20,14 +20,9 @@ function mixHex(a, b, k) {
 const GRASS_TUFTS = Array.from({ length: 30 }, (_, i) => ({ x: (i * 0.6180339 + 0.03) % 1, y: (i * 0.3819 + 0.12) % 1, s: 0.7 + ((i * 0.7071) % 1) * 0.6 }));
 // A snapshot of the view, for the raindrops on the glass to refract
 let glassCopy = null;
-// Stands in for the canvas while a layer that isn't being painted runs through: every call is
-// a no-op, so the layout it works out (the shore, the light's side) still reaches the rest.
-const noop = () => {};
-const quietGradient = { addColorStop: noop };
-const QUIET = new Proxy({}, {
-  get: (_, key) => (key === "createLinearGradient" || key === "createRadialGradient" ? () => quietGradient : noop),
-  set: () => true,
-});
+// Geometry is fixed across weather and daylight. Reuse the mirrored contours
+// for every moving strip, keeping vector antialiasing at fractional offsets.
+let reflection = null;
 // Raindrops stuck to the glass: where each sits, how big, and how fast it slides
 const GLASS_DROPS = Array.from({ length: 22 }, (_, i) => ({ x: (i * 0.383 + 0.07) % 1, y: (i * 0.617) % 1, r: 1.1 + ((i * 0.29) % 1) * 1.5, v: 0.004 + ((i * 0.53) % 1) * 0.02 }));
 // Fine beads of water stuck to the glass between the drops
@@ -116,10 +111,9 @@ export function windowSky(time, from = SKIES[time], blend = 1) {
 export const GUST_EVERY = 7;
 
 // `margin` ([x, y], fractions of the pane) paints that much more landscape round every side, so
-// the window can slide the view behind its frame; `layer` paints only the far "back" (sky to
-// lake) or the near "front" (the shore and garden, rain and the water on the glass, on a clear
-// canvas), or "all" of it. A front layer's raindrops refract `under`, the back layer's canvas.
-export function drawWindowView(c, w, h, { t = 0, time = "day", rain = 0, glass = 1, flockAt = -99, starAt = -99, skyFrom, skyBlend = 1, flash = 0, margin = [0, 0], layer = "all", under = null, calm = false } = {}) {
+// the window can slide the view behind its frame. Supply a second context for
+// parallax: the two layers share one layout and the drops refract both.
+export function drawWindowView(c, w, h, { t = 0, time = "day", rain = 0, glass = 1, flockAt = -99, starAt = -99, skyFrom, skyBlend = 1, flash = 0, margin = [0, 0], front = null, calm = false } = {}) {
   const canvasW = w;
   const canvasH = h;
   w = canvasW / (1 + margin[0] * 2);
@@ -132,13 +126,15 @@ export function drawWindowView(c, w, h, { t = 0, time = "day", rain = 0, glass =
   const T = -oy;
   const B = h + oy;
   const span = R - L;
-  const real = c;
-  const drawBack = layer !== "front";
-  const drawFront = layer !== "back";
-  real.save();
-  if (layer === "front") real.clearRect(0, 0, canvasW, canvasH);
-  real.translate(ox, oy);
-  if (!drawBack) c = QUIET;
+  const back = c;
+  const near = front || back;
+  back.save();
+  back.translate(ox, oy);
+  if (front) {
+    front.save();
+    front.clearRect(0, 0, canvasW, canvasH);
+    front.translate(ox, oy);
+  }
   const look = windowSky(time, skyFrom, skyBlend);
   const dark = look.night >= 0.5;
   // Rain greys everything over: a light drizzle (0.25) only a little, moderate rain (0.6) to a
@@ -474,12 +470,12 @@ export function drawWindowView(c, w, h, { t = 0, time = "day", rain = 0, glass =
   // hairline of its own shade, the near peaks a little firmer, the shore and garden in black
   stroke(line * 0.4, shade(farColor, 0.38));
   // Mountains behind the lake (drawn again, upside down, in the water)
-  const ridge = (mapY = (y) => y) => {
-    c.beginPath();
-    c.moveTo(L - line, mapY(h * 0.6));
-    RIDGE.forEach(([x, y]) => c.lineTo(w * x, mapY(h * y)));
-    c.lineTo(R + line, mapY(h * 0.6));
-    c.closePath();
+  const ridge = (mapY = (y) => y, path = c) => {
+    if (path === c) path.beginPath();
+    path.moveTo(L - line, mapY(h * 0.6));
+    RIDGE.forEach(([x, y]) => path.lineTo(w * x, mapY(h * y)));
+    path.lineTo(R + line, mapY(h * 0.6));
+    path.closePath();
   };
   const mountainColor = grey(mixHex(dark ? "#3b3570" : time === "evening" ? "#9b7fd4" : "#c4b5fd", SKY[2], calm ? 0.22 : 0));
   ridge();
@@ -557,29 +553,29 @@ export function drawWindowView(c, w, h, { t = 0, time = "day", rain = 0, glass =
   // a ragged crest of pines that merge into one silhouette, each shaded away from the light
   const hillColor = grey(mixHex(dark ? "#1f4a4f" : time === "evening" ? "#5d6f93" : "#4f9f86", SKY[2], (dark ? 0.08 : 0.2) + (calm ? 0.12 : 0)));
   const pineHillColor = shade(hillColor, 0.16);
-  const hillsPath = (mapY = (y) => y) => {
-    c.beginPath();
-    c.moveTo(L - line, mapY(h * 0.6));
-    HILLS.forEach(([x, y]) => c.lineTo(w * x, mapY(h * y)));
-    c.lineTo(R + line, mapY(h * 0.6));
-    c.closePath();
+  const hillsPath = (mapY = (y) => y, path = c) => {
+    if (path === c) path.beginPath();
+    path.moveTo(L - line, mapY(h * 0.6));
+    HILLS.forEach(([x, y]) => path.lineTo(w * x, mapY(h * y)));
+    path.lineTo(R + line, mapY(h * 0.6));
+    path.closePath();
   };
   const pineAt = (p) => [w * p.x, h * (hillY(p.x) + 0.007 + p.sink), u * p.h, u * p.wd, p.lean];
   // each a soft flame of a conifer, swelling out from its foot and leaning a little its own way
-  const pineSide = (bx, by, ph, pw, lean, side, mapY) => {
+  const pineSide = (bx, by, ph, pw, lean, side, mapY, path = c) => {
     const tipX = bx + pw * lean;
-    c.bezierCurveTo(bx + side * pw * 0.2 + pw * lean * 0.6, mapY(by - ph * 0.8), bx + side * pw * 0.95, mapY(by - ph * 0.45), bx + side * pw, mapY(by));
+    path.bezierCurveTo(bx + side * pw * 0.2 + pw * lean * 0.6, mapY(by - ph * 0.8), bx + side * pw * 0.95, mapY(by - ph * 0.45), bx + side * pw, mapY(by));
     return tipX;
   };
-  const pinesPath = (mapY = (y) => y) => {
-    c.beginPath();
+  const pinesPath = (mapY = (y) => y, path = c) => {
+    if (path === c) path.beginPath();
     HILL_PINES.forEach((p) => {
       const [bx, by, ph, pw, lean] = pineAt(p);
-      c.moveTo(bx + pw * lean, mapY(by - ph));
-      pineSide(bx, by, ph, pw, lean, -1, mapY);
-      c.lineTo(bx + pw, mapY(by));
-      c.bezierCurveTo(bx + pw * 0.95, mapY(by - ph * 0.45), bx + pw * 0.2 + pw * lean * 0.6, mapY(by - ph * 0.8), bx + pw * lean, mapY(by - ph));
-      c.closePath();
+      path.moveTo(bx + pw * lean, mapY(by - ph));
+      pineSide(bx, by, ph, pw, lean, -1, mapY, path);
+      path.lineTo(bx + pw, mapY(by));
+      path.bezierCurveTo(bx + pw * 0.95, mapY(by - ph * 0.45), bx + pw * 0.2 + pw * lean * 0.6, mapY(by - ph * 0.8), bx + pw * lean, mapY(by - ph));
+      path.closePath();
     });
   };
   const hillInk = shade(hillColor, 0.6);
@@ -794,7 +790,7 @@ export function drawWindowView(c, w, h, { t = 0, time = "day", rain = 0, glass =
   c.fillStyle = deepening;
   // (painted alone, the far layer's water runs on under where the near shore will lie, so the
   // shore can slide over it without a gap)
-  c.fillRect(L, lakeTop, span, (drawFront ? lakeBottom : B) - lakeTop);
+  c.fillRect(L, lakeTop, span, (front ? B : lakeBottom) - lakeTop);
   c.save();
   c.beginPath();
   c.rect(L, lakeTop, span, lakeBottom - lakeTop);
@@ -803,6 +799,12 @@ export function drawWindowView(c, w, h, { t = 0, time = "day", rain = 0, glass =
   // cut into thin bands that each sway on their own beat, more the further out from the bank
   // and fainter too, so the reflection wobbles like water instead of sitting there as a stamp
   const mirrored = (y) => lakeTop + (lakeTop - y) * 0.55;
+  if (typeof Path2D !== "undefined" && (reflection?.w !== w || reflection.h !== h || reflection.left !== L || reflection.line !== line)) {
+    reflection = { w, h, left: L, line, ridge: new Path2D(), hills: new Path2D(), pines: new Path2D() };
+    ridge(mirrored, reflection.ridge);
+    hillsPath(mirrored, reflection.hills);
+    pinesPath(mirrored, reflection.pines);
+  }
   const reflectFill = mixHex(lakeColor, mountainColor, dark ? 0.3 : 0.38);
   const hillReflectFill = mixHex(lakeColor, hillColor, dark ? 0.35 : 0.45);
   const band = u * 1.1;
@@ -815,14 +817,21 @@ export function drawWindowView(c, w, h, { t = 0, time = "day", rain = 0, glass =
     c.clip();
     c.translate(dx, 0);
     c.globalAlpha = 1 - depth * 0.55;
-    ridge(mirrored);
     c.fillStyle = reflectFill;
-    c.fill();
-    c.fillStyle = hillReflectFill;
-    hillsPath(mirrored);
-    c.fill();
-    pinesPath(mirrored);
-    c.fill();
+    if (reflection) {
+      c.fill(reflection.ridge);
+      c.fillStyle = hillReflectFill;
+      c.fill(reflection.hills);
+      c.fill(reflection.pines);
+    } else {
+      ridge(mirrored);
+      c.fill();
+      c.fillStyle = hillReflectFill;
+      hillsPath(mirrored);
+      c.fill();
+      pinesPath(mirrored);
+      c.fill();
+    }
     c.restore();
   }
   // the far bank's green right under it, its lower edge rippling
@@ -985,7 +994,7 @@ export function drawWindowView(c, w, h, { t = 0, time = "day", rain = 0, glass =
   }
 
   // Grass, flowers, and trees swaying on the near shore: the near layer from here on
-  c = drawFront ? real : QUIET;
+  c = near;
   const grassColor = grey(dark ? "#2f6b45" : "#8fd694");
   // the near bank's edge bulges and dips along the water instead of running ruler-straight
   // (always at or above the lake's foot, so no gap opens under it)
@@ -1536,7 +1545,7 @@ export function drawWindowView(c, w, h, { t = 0, time = "day", rain = 0, glass =
 
   // Birds by day (a few always about, a flock when called) belong to the far sky; fireflies by
   // night to the garden
-  c = drawBack ? real : QUIET;
+  c = back;
   const bird = (x, y, s, flap) => {
     c.beginPath();
     c.moveTo(x - s, y - s * 0.55 * flap);
@@ -1560,7 +1569,8 @@ export function drawWindowView(c, w, h, { t = 0, time = "day", rain = 0, glass =
       }
     }
   }
-  c = drawFront ? real : QUIET;
+  if (front) finishLayer(back);
+  c = near;
   if (dark && rain < 0.3) {
     // Fireflies wander on two loose loops at different beats, so no two paths fall in step,
     // and blink the way they do: a quick swell, a slower fade, then dark for a while. A lit one
@@ -1625,7 +1635,7 @@ export function drawWindowView(c, w, h, { t = 0, time = "day", rain = 0, glass =
     if (glassCopy.width !== canvasW || glassCopy.height !== canvasH) Object.assign(glassCopy, { width: canvasW, height: canvasH });
     const copy = glassCopy.getContext("2d");
     copy.clearRect(0, 0, canvasW, canvasH);
-    if (under) copy.drawImage(under, 0, 0, canvasW, canvasH);
+    if (front) copy.drawImage(back.canvas, 0, 0, canvasW, canvasH);
     copy.drawImage(c.canvas, 0, 0);
     const lens = (x, y, rx, ry, stretch = 0) => {
       // a dome, its weight low; running, it draws up into a short tail
@@ -1737,21 +1747,18 @@ export function drawWindowView(c, w, h, { t = 0, time = "day", rain = 0, glass =
     c.fillStyle = `rgba(232,240,255,${(0.7 * flash).toFixed(3)})`;
     c.fillRect(L, T, span, B - T);
   }
-  c = real;
-  // the print's paper grain over whatever this layer painted (and only there); after dark only
-  // its darker flecks and fainter, since light specks on a night sky read as noise
-  if (calm) {
-    const grain = paperGrain(dark);
+  finishLayer(near);
+
+  function finishLayer(ctx) {
+    const grain = calm && paperGrain(dark);
     if (grain) {
-      real.save();
-      real.globalCompositeOperation = "source-atop";
-      real.globalAlpha = dark ? 0.18 : 0.32;
-      real.fillStyle = real.createPattern(grain, "repeat") ?? "transparent";
-      real.fillRect(L, T, span, B - T);
-      real.restore();
+      ctx.globalCompositeOperation = "source-atop";
+      ctx.globalAlpha = dark ? 0.18 : 0.32;
+      ctx.fillStyle = ctx.createPattern(grain, "repeat") ?? "transparent";
+      ctx.fillRect(L, T, span, B - T);
     }
+    ctx.restore();
   }
-  real.restore();
 }
 
 // A tile of fine paper grain, the same every time: faint light and dark specks, or (for a

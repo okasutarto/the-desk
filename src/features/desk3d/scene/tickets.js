@@ -24,11 +24,11 @@ export function createTickets(runtime) {
     // thin card, like a real pass
     const card = runtime.core.mesh(runtime.core.bendable(TICKET_W, TICKET_D, 0.008), ticketBody, { outline: 0.018 });
     flipper.add(card);
-    const face = runtime.core.printed(TICKET_W, TICKET_D, TICKET_PX, (c, w, h) => drawTicket(c, w, h, exp));
+    const face = runtime.core.printed(TICKET_W, TICKET_D, TICKET_PX, (c, w, h) => drawTicket(c, w, h, exp), { release: true });
     face.geometry = runtime.core.track(runtime.core.bendable(TICKET_W, TICKET_D));
     face.rotation.x = -Math.PI / 2;
     face.position.y = 0.0045;
-    const back = runtime.core.printed(TICKET_W, TICKET_D, TICKET_PX, (c, w, h) => drawTicketBack(c, w, h, exp));
+    const back = runtime.core.printed(TICKET_W, TICKET_D, TICKET_PX, (c, w, h) => drawTicketBack(c, w, h, exp), { release: true });
     back.rotation.x = Math.PI / 2;
     back.position.y = -0.0045;
     back.geometry = runtime.core.track(runtime.core.bendable(TICKET_W, TICKET_D));

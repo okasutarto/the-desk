@@ -43,6 +43,30 @@ function load(file, name, context) {
   assert.ok(print.receiveShadow);
   assert.ok(first.printed(1, 1, 20, () => [], { unlit: true }).material.isMeshBasicMaterial);
 
+  let pages = 0;
+  const page = first.printed(3, 2, 600, (_, w, h) => {
+    assert.deepEqual([w, h], [1800, 1200]);
+    pages++;
+    return [{ id: 'next' }];
+  }, { deferred: true });
+  const tex = page.userData.tex;
+  first.redrawers.forEach(redraw => redraw());
+  assert.deepEqual([page.visible, tex.canvas.width, pages], [false, 1, 0]);
+  tex.show();
+  tex.show();
+  assert.deepEqual([page.visible, tex.canvas.width, pages], [true, 1800, 1]);
+  tex.texture.onUpdate();
+  assert.equal(tex.canvas.width, 1, 'free the bitmap after upload');
+  assert.equal(tex.hotspots[0].id, 'next', 'page links survive bitmap release');
+  first.redrawers.forEach(redraw => redraw());
+  assert.equal(pages, 2, 'restore an open sheet at full resolution');
+  let released = 0;
+  tex.texture.addEventListener('dispose', () => released++);
+  tex.hide();
+  assert.deepEqual([page.visible, tex.canvas.width, released, tex.hotspots.length], [false, 1, 1, 0]);
+  tex.show();
+  assert.equal(pages, 3, 'reopen repaints the sheet');
+
   const createFlex = load('paperFlex.js', 'createPaperFlex');
   const paper = createFlex(first.track);
   const otherPaper = createFlex(second.track);

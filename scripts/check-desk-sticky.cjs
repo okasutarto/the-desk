@@ -13,7 +13,7 @@ const captured = new Set();
 let clicks = 0;
 let point = new THREE.Vector3(2.4, 3.5, 0.1);
 const sandbox = vm.createContext({
-  performance, responsiveUntil: 0,
+  performance, responsiveUntil: 0, flushHover() {},
   SCREEN_Y: 2.13, screen: {}, raycaster: { intersectObject: () => [] }, desktop: { active: () => null },
   THREE, monitor, screenDrag: null, chairDrag: null, shelfDrag: null, noteDrag: null, lanyardDrag: null, hatDrag: null, raisedTap: null, downAt: null, focus: { name: "monitor" },
   renderer: { domElement: { style: {}, setPointerCapture: (id) => captured.add(id), hasPointerCapture: (id) => captured.has(id), releasePointerCapture: (id) => captured.delete(id) } },

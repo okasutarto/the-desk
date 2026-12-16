@@ -83,8 +83,15 @@ export function createCoffee(runtime) {
   // the lumps of one puff: offset and radius, as shares of its size
   const PUFF_LOBES = [[0, 0, 1], [-0.62, 0.22, 0.68], [0.6, 0.28, 0.62], [0.08, -0.5, 0.6]];
   let steamDrawnAt = 0;
+  // Let the renderer cull the sprite first. On returning to the mug, draw
+  // the current instant directly, without uploading any missed frames.
+  let steamTime = 0;
   function updateSteam(now) {
-    if (!steam.visible || now - steamDrawnAt < 33) return;
+    steamTime = now;
+  }
+  steam.onBeforeRender = () => {
+    const now = steamTime;
+    if (now - steamDrawnAt < 33) return;
     steamDrawnAt = now;
     const c = steamTex.ctx;
     c.clearRect(0, 0, STEAM_W, STEAM_H);
@@ -119,7 +126,7 @@ export function createCoffee(runtime) {
     // the lit part, nudged up and left, leaves the grey showing on the underside
     fill("#ffffff", -0.18, -0.12);
     steamTex.texture.needsUpdate = true;
-  }
+  };
 
   mug.add(mugBody, rimLine, coffee, handle);
 

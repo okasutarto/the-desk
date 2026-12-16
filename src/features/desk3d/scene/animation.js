@@ -40,7 +40,6 @@ export function createAnimation(runtime) {
     const w = runtime.options.container.clientWidth || 1;
     const h = runtime.options.container.clientHeight || 1;
     const density = pixelRatio();
-    runtime.core.renderer.setPixelRatio(density);
     const aspect = w / h;
     // Portrait screens see the room as a diorama (see DIORAMA)
     if ((aspect < 1) !== runtime.room.diorama) runtime.room.setDiorama(aspect < 1);
@@ -52,7 +51,7 @@ export function createAnimation(runtime) {
     runtime.core.camera.top = viewH / 2;
     runtime.core.camera.bottom = -viewH / 2;
     runtime.core.camera.updateProjectionMatrix();
-    runtime.core.renderer.setSize(w, h, false);
+    runtime.core.renderer.setDrawingBufferSize(w, h, density);
     sizeComposer();
     fitOutlines();
     if (!intro?.isActive()) runtime.camera.applyShot(true);
@@ -240,7 +239,7 @@ export function createAnimation(runtime) {
   }
 
   // The same judgement, made before anyone sees the room: behind the loader a few frames are
-  // drawn back to back and each is waited out on the GPU. Too slow, and a step is shed and the
+  // drawn back to back and timed on the GPU. Too slow, and a step is shed and the
   // room timed again, so the visitor walks into a room that already runs smoothly. The first
   // frames of each round only warm up (shaders compile after a step changes the lighting).
   // The first round is still the coldest (everything compiles in it), so a slow one isn't
@@ -257,14 +256,33 @@ export function createAnimation(runtime) {
     runtime.core.aoPass.enabled = enabled;
     if (enabled) runtime.core.refreshAO(true);
   }
-  function stepProbe(started) {
-    const gl = runtime.core.renderer.getContext();
-    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, probePixel);
-    if (++probe.frame > PROBE_WARMUP) probe.costs.push(performance.now() - started);
+  function stepProbe(started, sample = null) {
+    // Ignore queries issued during warm-up. Allow pipelining: CPU submission
+    // and GPU work overlap. Fall back to the old fence if timers stall or fail.
+    probe.frame++;
+    let timed = runtime.core.canTimeGpu && !probe.fallback;
+    if (timed && probe.frame > PROBE_WARMUP && sample !== null) {
+      if (!probe.samples) probe.samples = [];
+      probe.samples.push(sample);
+    }
+    if (timed && probe.frame === PROBE_WARMUP + 8 && (probe.samples?.length || 0) < 3) {
+      timed = false;
+      probe.fallback = true;
+      probe.costs.length = 0;
+    }
+    if (!timed) {
+      const gl = runtime.core.renderer.getContext();
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, probePixel);
+    }
+    if (probe.frame > PROBE_WARMUP) probe.costs.push(performance.now() - started);
     const length = PROBE_WARMUP + PROBE_FRAMES;
-    runtime.options.onEvent("loading", { progress: (probe.round * length + probe.frame) / (PROBE_ROUNDS * length) });
+    runtime.options.onEvent("loading", { progress: (probe.round * length + Math.min(length, probe.frame)) / (PROBE_ROUNDS * length) });
     if (probe.costs.length < PROBE_FRAMES) return;
     probeMs = probe.costs.sort((a, b) => a - b)[PROBE_FRAMES >> 1];
+    if (timed && probe.samples?.length) {
+      const gpu = probe.samples.sort((a, b) => a - b);
+      probeMs = Math.max(probeMs, gpu[gpu.length >> 1]);
+    }
     const slow = probeMs > PROBE_SLOW_MS;
     const next = (retest = false, aoOff = null) => (probe = { frame: 0, round: probe.round + 1, costs: [], retest, aoOff });
     if (probe.round === 0 && slow && runtime.core.aoPass.enabled) {
@@ -346,6 +364,7 @@ export function createAnimation(runtime) {
       frameIntervals.push(now - lastTick);
       if (frameIntervals.length > 180) frameIntervals.shift();
     }
+    runtime.pointer.flushHover();
     // Step size for the springs, capped so a background tab doesn't fling them on return
     const dt = Math.min(0.05, lastTick ? (now - lastTick) / 1000 : 0.016);
     const interval = lastTick ? now - lastTick : 0;
@@ -484,14 +503,14 @@ export function createAnimation(runtime) {
     // motion (the lanyard's breeze, the clock's hand) to keep up with. Every shadow camera is
     // fixed in the room, so a pan, zoom or camera move alone redraws the same maps: while the
     // view is what moves, they keep the still room's pace, unless a prop is tweening too.
-    const viewOnly = viewMoved && !propsActing && !fidgeting && !propsTweening();
-    if ((moving && !viewOnly) || now >= mainShadowAt) {
+    const castersMoving = propsActing || fidgeting || (moving && propsTweening());
+    if (castersMoving || now >= mainShadowAt) {
       mainShadowAt = now + 1000 / 12 - 0.5;
       [runtime.core.sun, runtime.windowLighting.windowLight, runtime.lamp.lampLight, runtime.workstation.lightbarLight].forEach((light) => {
         if (light.castShadow && light.intensity > 0) light.shadow.needsUpdate = true;
       });
     }
-    runtime.room.updateNeonLights(now, moving);
+    runtime.room.updateNeonLights(now, castersMoving);
     runtime.windowLighting.updateShaft(now);
     runtime.core.updatePaperFlex();
     runtime.strawHat.constrainHat();
@@ -503,12 +522,12 @@ export function createAnimation(runtime) {
     if (runtime.core.standbyPass.enabled) aimStandbyGlow();
     if (perfReadout) countPerfFrame(now, moving);
     const drawStarted = probe ? performance.now() : 0;
-    runtime.core.renderFrame();
+    const sample = runtime.core.renderFrame(probe && probe.frame >= PROBE_WARMUP ? probe : null);
     if (firstFrame) {
       firstFrame = false;
       runtime.options.onEvent("drawn");
     }
-    if (probe) stepProbe(drawStarted);
+    if (probe) stepProbe(drawStarted, sample);
     else if (!readied) runtime.options.onEvent("ready");
     readied = true;
   }
@@ -557,7 +576,15 @@ export function createAnimation(runtime) {
       compile(scene);
     }
     renderer.setRenderTarget(null);
-    scene.traverse((o) => o.material?.depthTest === false && compile(o));
+    // compile() gathers the room's lights on every call. Visit the overlay
+    // roots together without reparenting the live objects.
+    const overlays = new THREE.Group();
+    scene.traverse((o) => {
+      if (o.material?.depthTest !== false) return;
+      for (let p = o.parent; p; p = p.parent) if (p.material?.depthTest === false) return;
+      overlays.children.push(o);
+    });
+    if (overlays.children.length) compile(overlays);
     // (without parallel compiling a program reports ready at once, and the first frame waits)
     runtime.options.onEvent("shaders", { progress: 1 });
     const giveUpAt = performance.now() + 8000;
@@ -582,6 +609,7 @@ export function createAnimation(runtime) {
       .catch((err) => console.warn(err))
       .then(() => {
         if (runtime.core.destroyed) return;
+        runtime.theme.ensurePrints();
         frame = requestAnimationFrame(tick);
         // (the first textures' upload would read as a slow device)
         judgeAfter = performance.now() + 4000;
