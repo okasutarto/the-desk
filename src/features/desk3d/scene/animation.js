@@ -325,9 +325,9 @@ export function createAnimation(runtime) {
   const idleMs = refreshMs * 1.7;
   let lastTick = 0;
   let mainShadowAt = 0;
-  // Any running tween on something other than the camera (a key press, a hover lift, a prop
-  // put back); a delayed call's only target is its own callback
-  const isViewTarget = (target) => target === runtime.camera.cam || target === runtime.camera.userView || typeof target === "function";
+  // Any running tween on something that moves geometry (a key press, a hover lift, a prop put
+  // back); camera moves, delayed callbacks and pure material/colour highlights cast no new shadow
+  const isViewTarget = (target) => target === runtime.camera.cam || target === runtime.camera.userView || typeof target === "function" || target?.isColor || target?.isMaterial || target?.isLight;
   const propsTweening = () => gsap.globalTimeline.getChildren(true, true, false).some((tween) => tween.isActive() && tween.targets().some((target) => !isViewTarget(target)));
   let aoFreshAt = 0;
   const aoCamPos = new THREE.Vector3();
@@ -452,7 +452,8 @@ export function createAnimation(runtime) {
       setRainLevel(runtime.workstation.soundMuted ? 0 : runtime.room.outside.rain);
     }
     runtime.ambience.update(now);
-    if (now - runtime.room.outside.drawnAt >= 1000 / 30) {
+    runtime.room.windowView.visible = runtime.windowBlind.blind.lift > 0.001 || Math.min(0, runtime.windowBlind.blind.sway + runtime.windowBlind.breeze.cloth) < -0.001;
+    if (runtime.room.windowView.visible && now - runtime.room.outside.drawnAt >= 1000 / 30) {
       runtime.room.outside.drawnAt = now;
       runtime.room.windowView.userData.tex.redraw();
     }

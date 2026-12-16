@@ -189,6 +189,14 @@ assert.deepEqual([allHeavy.ao, allHeavy.decorShed], [false, true], 'decorative s
   advance();
   const delayed = frames({ viewMoved: true });
   assert.ok(delayed >= 11 && delayed <= 13, 'delayed calls and camera tweens are not prop motion');
+  const THREE = require('three');
+  const tintTween = gsap.to(new THREE.Color(), { r: 0.5, duration: 10 });
+  const matTween = gsap.to(new THREE.MeshBasicMaterial(), { opacity: 0.5, duration: 10 });
+  advance();
+  const tinted = frames({ viewMoved: true });
+  assert.ok(tinted >= 11 && tinted <= 13, 'colour and material hover highlights keep the 12 Hz shadow pace');
+  tintTween.kill();
+  matTween.kill();
   const still = frames({ moving: false });
   assert.ok(still >= 11 && still <= 13, 'a still room keeps its 12 Hz pace');
   viewTween.kill();

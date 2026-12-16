@@ -148,5 +148,30 @@ const offsets = (calls) => calls.filter(([k, x, y]) => k === 'translate' && x > 
 assert.ok(offsets(calm.calls) < offsets(classic.calls), 'calm drops the hard offset shadows');
 assert.ok(drawn(calm.calls) < drawn(classic.calls), 'calm paints less: no rays, no shadow copies');
 
+// Static plates (hills, village, near shore) cache across frames and invalidate on mood/rain changes
+{
+  const plates = [];
+  class MockPath2D { moveTo() {} lineTo() {} bezierCurveTo() {} closePath() {} }
+  const makeSized = (w, h) => {
+    const rec = recorder();
+    rec.ctx.canvas.width = w;
+    rec.ctx.canvas.height = h;
+    return rec;
+  };
+  const { drawWindowView: cachedDraw } = vm.runInNewContext(viewSource.replace(/export /g, '') + '; ({ drawWindowView })', {
+    Path2D: MockPath2D,
+    document: { createElement: () => { const p = makeSized(0, 0); plates.push(p); return { get width() { return p.ctx.canvas.width; }, set width(v) { p.ctx.canvas.width = v; }, get height() { return p.ctx.canvas.height; }, set height(v) { p.ctx.canvas.height = v; }, getContext: () => p.ctx }; } },
+  });
+  const far1 = makeSized(960, 600), near1 = makeSized(960, 600);
+  cachedDraw(far1.ctx, 960, 600, { t: 1, time: 'day', calm: true, front: near1.ctx });
+  const firstPlateOps = plates.reduce((n, p) => n + p.calls.length, 0);
+  assert.ok(firstPlateOps > 100, 'first frame rasterizes static landscape plates');
+  const far2 = makeSized(960, 600), near2 = makeSized(960, 600);
+  cachedDraw(far2.ctx, 960, 600, { t: 2, time: 'day', calm: true, front: near2.ctx });
+  assert.equal(plates.reduce((n, p) => n + p.calls.length, 0), firstPlateOps, 'subsequent frames reuse cached plates without re-stroking');
+  cachedDraw(far2.ctx, 960, 600, { t: 3, time: 'night', calm: true, front: near2.ctx });
+  assert.ok(plates.reduce((n, p) => n + p.calls.length, 0) > firstPlateOps, 'mood change invalidates static plates');
+}
+
 
 console.log('Window portal: two layers with a margin, split painting, screen-space lookup, slides inside the margin, calm style and grade passed.');

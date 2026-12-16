@@ -545,8 +545,8 @@ ${shader.fragmentShader}`.replace("#include <map_fragment>", `vec2 portalPad = 1
     // The projected half-extents of the four corners in the shader's portalUv.
     const halfW = (Math.abs(m[0]) * GLASS.x + Math.abs(m[4]) * GLASS.y) * VIEW_PX / scale;
     const halfH = (Math.abs(m[1]) * GLASS.x + Math.abs(m[5]) * GLASS.y) * VIEW_PX / scale;
-    const width = Math.min(viewW, 64 * Math.ceil((halfW + pad * 2) / 32));
-    const height = Math.min(viewH, 64 * Math.ceil((halfH + pad * 2) / 32));
+    const width = Math.min(viewW, 32 * Math.ceil((halfW + pad * 1.25) / 16));
+    const height = Math.min(viewH, 32 * Math.ceil((halfH + pad * 1.25) / 16));
     function upload(layer, depth) {
       const x = viewW / 2 + slantX * depth * GLASS.x * 2 * VIEW_PX;
       const y = viewH / 2 + slantY * depth * GLASS.y * 2 * VIEW_PX;

@@ -23,6 +23,9 @@ let glassCopy = null;
 // Geometry is fixed across weather and daylight. Reuse the mirrored contours
 // for every moving strip, keeping vector antialiasing at fractional offsets.
 let reflection = null;
+// Static landscape plates (wooded hills, far village, near path/pier/fence) cached across frames
+// while dimensions, mood and rain stay steady.
+let staticPlates = null;
 // Raindrops stuck to the glass: where each sits, how big, and how fast it slides
 const GLASS_DROPS = Array.from({ length: 22 }, (_, i) => ({ x: (i * 0.383 + 0.07) % 1, y: (i * 0.617) % 1, r: 1.1 + ((i * 0.29) % 1) * 1.5, v: 0.004 + ((i * 0.53) % 1) * 0.02 }));
 // Fine beads of water stuck to the glass between the drops
@@ -246,6 +249,42 @@ export function drawWindowView(c, w, h, { t = 0, time = "day", rain = 0, glass =
   // Sky in one smooth sweep, from a deeper zenith down to the light at the horizon (the hills
   // cover it from halfway down)
   const SKY = look.sky.map(grey);
+  const canCachePlates = typeof Path2D !== "undefined" && typeof document !== "undefined" && back.canvas?.width === canvasW && (!front || front.canvas?.width === canvasW);
+  const plateKey = canCachePlates ? `${canvasW}x${canvasH}|${ox}|${oy}|${calm}|${time}|${dark}|${lightSide}|${SKY[2]}|${rain.toFixed(3)}` : "";
+  const stampPlate = (slot, paint) => {
+    if (!canCachePlates) {
+      paint();
+      return;
+    }
+    if (!staticPlates) staticPlates = {};
+    let entry = staticPlates[slot];
+    if (!entry) {
+      const canvas = document.createElement("canvas");
+      entry = staticPlates[slot] = { canvas, ctx: canvas.getContext("2d"), key: "" };
+    }
+    if (entry.key !== plateKey) {
+      if (entry.canvas.width !== canvasW || entry.canvas.height !== canvasH) {
+        entry.canvas.width = canvasW;
+        entry.canvas.height = canvasH;
+      } else {
+        entry.ctx.clearRect(0, 0, canvasW, canvasH);
+      }
+      const prev = c;
+      c = entry.ctx;
+      c.save();
+      c.translate(ox, oy);
+      c.lineJoin = "round";
+      c.lineCap = "round";
+      paint();
+      c.restore();
+      c = prev;
+      entry.key = plateKey;
+    }
+    c.save();
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.drawImage(entry.canvas, 0, 0);
+    c.restore();
+  };
   const sweep = c.createLinearGradient(0, 0, 0, h * 0.5);
   sweep.addColorStop(0, shade(SKY[0], dark ? 0.25 : 0.08));
   sweep.addColorStop(0.3, SKY[0]);
@@ -579,46 +618,48 @@ export function drawWindowView(c, w, h, { t = 0, time = "day", rain = 0, glass =
     });
   };
   const hillInk = shade(hillColor, 0.6);
-  hillsPath();
-  stroke(line * 1.1, hillInk);
-  pinesPath();
-  stroke(line * 1.1, hillInk);
-  hillsPath();
-  c.fillStyle = hillColor;
-  c.fill();
-  pinesPath();
-  c.fillStyle = pineHillColor;
-  c.fill();
-  c.beginPath();
-  HILL_PINES.forEach((p) => {
-    const [bx, by, ph, pw, lean] = pineAt(p);
-    const tipX = bx + pw * lean;
-    c.moveTo(tipX, by - ph);
-    pineSide(bx, by, ph, pw, lean, -lightSide, (y) => y);
-    c.lineTo(bx - lightSide * pw * 0.1, by);
-    c.quadraticCurveTo(bx - lightSide * pw * 0.05 + pw * lean * 0.5, by - ph * 0.5, tipX, by - ph);
+  stampPlate("hills", () => {
+    hillsPath();
+    stroke(line * 1.1, hillInk);
+    pinesPath();
+    stroke(line * 1.1, hillInk);
+    hillsPath();
+    c.fillStyle = hillColor;
+    c.fill();
+    pinesPath();
+    c.fillStyle = pineHillColor;
+    c.fill();
+    c.beginPath();
+    HILL_PINES.forEach((p) => {
+      const [bx, by, ph, pw, lean] = pineAt(p);
+      const tipX = bx + pw * lean;
+      c.moveTo(tipX, by - ph);
+      pineSide(bx, by, ph, pw, lean, -lightSide, (y) => y);
+      c.lineTo(bx - lightSide * pw * 0.1, by);
+      c.quadraticCurveTo(bx - lightSide * pw * 0.05 + pw * lean * 0.5, by - ph * 0.5, tipX, by - ph);
+    });
+    c.fillStyle = shade(pineHillColor, 0.28);
+    c.fill();
+    // the slopes facing away from the light a shade darker, and the hills' feet lost in shadow
+    c.save();
+    hillsPath();
+    c.clip();
+    // (the hills' own outline slid toward the light: what it leaves uncovered is the shaded slope)
+    c.fillStyle = shade(hillColor, 0.22);
+    c.fillRect(L, T, span, B - T);
+    c.save();
+    c.translate(lightSide * w * 0.035, u * 0.6);
+    hillsPath();
+    c.restore();
+    c.fillStyle = hillColor;
+    c.fill();
+    const foot = c.createLinearGradient(0, h * 0.52, 0, h * 0.6);
+    foot.addColorStop(0, `${shade(hillColor, 0.14)}00`);
+    foot.addColorStop(1, shade(hillColor, 0.14));
+    c.fillStyle = foot;
+    c.fillRect(L, h * 0.52, span, h * 0.08);
+    c.restore();
   });
-  c.fillStyle = shade(pineHillColor, 0.28);
-  c.fill();
-  // the slopes facing away from the light a shade darker, and the hills' feet lost in shadow
-  c.save();
-  hillsPath();
-  c.clip();
-  // (the hills' own outline slid toward the light: what it leaves uncovered is the shaded slope)
-  c.fillStyle = shade(hillColor, 0.22);
-  c.fillRect(L, T, span, B - T);
-  c.save();
-  c.translate(lightSide * w * 0.035, u * 0.6);
-  hillsPath();
-  c.restore();
-  c.fillStyle = hillColor;
-  c.fill();
-  const foot = c.createLinearGradient(0, h * 0.52, 0, h * 0.6);
-  foot.addColorStop(0, `${shade(hillColor, 0.14)}00`);
-  foot.addColorStop(1, shade(hillColor, 0.14));
-  c.fillStyle = foot;
-  c.fillRect(L, h * 0.52, span, h * 0.08);
-  c.restore();
 
   // Mist hanging along the foot of the mountains, drifting and thinning as it goes: soft-edged
   // drifts that fade out all round instead of hard strips
@@ -647,90 +688,98 @@ export function drawWindowView(c, w, h, { t = 0, time = "day", rain = 0, glass =
   // The far shore: a low green bank with round bushes, a few houses (lit up at night, smoke
   // curling from a chimney) and a lighthouse on the point, its beam sweeping after dark
   const bank = h * 0.58;
-  c.beginPath();
-  c.moveTo(L - line, bank + line);
-  for (let x = L / w - 0.05; x <= R / w + 0.05; x += 0.05) c.lineTo(w * x, bank - h * (0.012 + 0.01 * Math.sin(x * 17)));
-  c.lineTo(R + line, bank + line);
-  c.closePath();
   const bankColor = grey(dark ? "#245239" : "#5fbf6a");
-  c.fillStyle = bankColor;
-  c.fill();
-  stroke(line * 0.8);
-  // bushes along the far bank: lumpy, each two or three soft mounds rather than a compass circle
-  [0.04, 0.11, 0.17, 0.42, 0.5, 0.84, 0.9].forEach((x, i) => {
-    const r = u * (1.6 + (i % 3) * 0.5);
-    const y = bank - h * 0.014;
-    blob([
-      { x: w * x, y: y - r * 0.25, r, sy: 0.85, seed: i * 2.1, wob: 0.12 },
-      { x: w * x - r * 0.8, y: y + r * 0.1, r: r * 0.65, seed: i * 3.3 + 1, wob: 0.12 },
-      ...(i % 2 ? [{ x: w * x + r * 0.85, y: y + r * 0.15, r: r * 0.55, seed: i * 1.7 + 2, wob: 0.12 }] : []),
-    ], grey(dark ? "#1f5c3a" : "#2f9e57"), 0);
-  });
-  [[0.56, "#ff6b6b"], [0.615, "#3b82f6"], [0.67, "#ffb35c"]].forEach(([x, roof], i) => {
-    const hx = w * x;
-    const hw = u * (3.4 + (i % 2) * 0.6);
-    const hh = u * 2.6;
-    const base = bank - h * 0.008;
-    // A short side wall and an off-centre ridge give the cottages a little depth.
-    const peakX = hx - hw * (0.1 + i * 0.025);
-    const peakY = base - hh - u * (2 + i * 0.12);
-    const wall = () => {
-      c.beginPath();
-      c.moveTo(hx - hw * 0.5, base - hh);
-      c.lineTo(hx + hw * 0.48, base - hh + u * 0.12);
-      c.lineTo(hx + hw * 0.51, base - u * 0.1);
-      c.lineTo(hx - hw * 0.48, base);
-      c.closePath();
-    };
-    wall();
-    c.fillStyle = grey("#fffdf5");
-    c.fill();
+  stampPlate("village", () => {
     c.beginPath();
-    c.moveTo(hx + lightSide * hw * 0.12, base - hh);
-    c.lineTo(hx - lightSide * hw * 0.5, base - hh);
-    c.lineTo(hx - lightSide * hw * 0.48, base);
-    c.lineTo(hx + lightSide * hw * 0.12, base - u * 0.08);
+    c.moveTo(L - line, bank + line);
+    for (let x = L / w - 0.05; x <= R / w + 0.05; x += 0.05) c.lineTo(w * x, bank - h * (0.012 + 0.01 * Math.sin(x * 17)));
+    c.lineTo(R + line, bank + line);
     c.closePath();
-    c.fillStyle = shade(grey("#fffdf5"), 0.25);
+    c.fillStyle = bankColor;
     c.fill();
-    wall();
-    stroke(line * 0.7);
-    const gable = () => {
+    stroke(line * 0.8);
+    // bushes along the far bank: lumpy, each two or three soft mounds rather than a compass circle
+    [0.04, 0.11, 0.17, 0.42, 0.5, 0.84, 0.9].forEach((x, i) => {
+      const r = u * (1.6 + (i % 3) * 0.5);
+      const y = bank - h * 0.014;
+      blob([
+        { x: w * x, y: y - r * 0.25, r, sy: 0.85, seed: i * 2.1, wob: 0.12 },
+        { x: w * x - r * 0.8, y: y + r * 0.1, r: r * 0.65, seed: i * 3.3 + 1, wob: 0.12 },
+        ...(i % 2 ? [{ x: w * x + r * 0.85, y: y + r * 0.15, r: r * 0.55, seed: i * 1.7 + 2, wob: 0.12 }] : []),
+      ], grey(dark ? "#1f5c3a" : "#2f9e57"), 0);
+    });
+    [[0.56, "#ff6b6b"], [0.615, "#3b82f6"], [0.67, "#ffb35c"]].forEach(([x, roof], i) => {
+      const hx = w * x;
+      const hw = u * (3.4 + (i % 2) * 0.6);
+      const hh = u * 2.6;
+      const base = bank - h * 0.008;
+      // A short side wall and an off-centre ridge give the cottages a little depth.
+      const peakX = hx - hw * (0.1 + i * 0.025);
+      const peakY = base - hh - u * (2 + i * 0.12);
+      const wall = () => {
+        c.beginPath();
+        c.moveTo(hx - hw * 0.5, base - hh);
+        c.lineTo(hx + hw * 0.48, base - hh + u * 0.12);
+        c.lineTo(hx + hw * 0.51, base - u * 0.1);
+        c.lineTo(hx - hw * 0.48, base);
+        c.closePath();
+      };
+      wall();
+      c.fillStyle = grey("#fffdf5");
+      c.fill();
       c.beginPath();
-      c.moveTo(hx - hw * 0.66, base - hh + u * 0.14);
-      c.lineTo(peakX, peakY);
-      c.quadraticCurveTo(hx + hw * 0.28, peakY + u * 0.6, hx + hw * 0.66, base - hh + u * 0.2);
+      c.moveTo(hx + lightSide * hw * 0.12, base - hh);
+      c.lineTo(hx - lightSide * hw * 0.5, base - hh);
+      c.lineTo(hx - lightSide * hw * 0.48, base);
+      c.lineTo(hx + lightSide * hw * 0.12, base - u * 0.08);
+      c.closePath();
+      c.fillStyle = shade(grey("#fffdf5"), 0.25);
+      c.fill();
+      wall();
+      stroke(line * 0.7);
+      const gable = () => {
+        c.beginPath();
+        c.moveTo(hx - hw * 0.66, base - hh + u * 0.14);
+        c.lineTo(peakX, peakY);
+        c.quadraticCurveTo(hx + hw * 0.28, peakY + u * 0.6, hx + hw * 0.66, base - hh + u * 0.2);
+        c.lineTo(hx + hw * 0.12, base - hh + u * 0.32);
+        c.closePath();
+      };
+      gable();
+      c.fillStyle = grey(roof);
+      c.fill();
+      c.beginPath();
+      c.moveTo(peakX, peakY);
+      c.lineTo(hx - lightSide * hw * 0.66, base - hh + u * 0.14);
       c.lineTo(hx + hw * 0.12, base - hh + u * 0.32);
       c.closePath();
-    };
-    gable();
-    c.fillStyle = grey(roof);
-    c.fill();
-    c.beginPath();
-    c.moveTo(peakX, peakY);
-    c.lineTo(hx - lightSide * hw * 0.66, base - hh + u * 0.14);
-    c.lineTo(hx + hw * 0.12, base - hh + u * 0.32);
-    c.closePath();
-    c.fillStyle = shade(grey(roof), 0.3);
-    c.fill();
-    gable();
-    stroke(line * 0.7);
-    c.fillStyle = dark ? "#ffdd00" : "#30437f";
-    c.fillRect(hx - u * 0.6, base - hh * 0.7, u * 1.2, u * 1.1);
-    if (i === 1) {
-      c.fillStyle = INK;
-      c.fillRect(hx + hw * 0.18, base - hh - u * 2.1, u * 0.9, u * 1.4);
-      for (let k = 0; k < 3; k++) {
-        const life = (t * 0.35 + k / 3) % 1;
-        c.globalAlpha = (1 - life) * (dark ? 0.35 : 0.7);
-        c.beginPath();
-        c.arc(hx + hw * 0.22 + Math.sin(t + k * 2) * u * 0.8 + life * u * 3, base - hh - u * 2.4 - life * u * 7, u * (0.6 + life * 1.1), 0, Math.PI * 2);
-        c.fillStyle = "#fffdf5";
-        c.fill();
+      c.fillStyle = shade(grey(roof), 0.3);
+      c.fill();
+      gable();
+      stroke(line * 0.7);
+      c.fillStyle = dark ? "#ffdd00" : "#30437f";
+      c.fillRect(hx - u * 0.6, base - hh * 0.7, u * 1.2, u * 1.1);
+      if (i === 1) {
+        c.fillStyle = INK;
+        c.fillRect(hx + hw * 0.18, base - hh - u * 2.1, u * 0.9, u * 1.4);
       }
-      c.globalAlpha = 1;
-    }
+    });
   });
+  {
+    const hx = w * 0.615;
+    const hw = u * 4;
+    const hh = u * 2.6;
+    const base = bank - h * 0.008;
+    for (let k = 0; k < 3; k++) {
+      const life = (t * 0.35 + k / 3) % 1;
+      c.globalAlpha = (1 - life) * (dark ? 0.35 : 0.7);
+      c.beginPath();
+      c.arc(hx + hw * 0.22 + Math.sin(t + k * 2) * u * 0.8 + life * u * 3, base - hh - u * 2.4 - life * u * 7, u * (0.6 + life * 1.1), 0, Math.PI * 2);
+      c.fillStyle = "#fffdf5";
+      c.fill();
+    }
+    c.globalAlpha = 1;
+  }
   const lx = w * 0.755;
   const lBase = bank - h * 0.012;
   const lTop = lBase - u * 8.5;
@@ -1026,127 +1075,129 @@ export function drawWindowView(c, w, h, { t = 0, time = "day", rain = 0, glass =
     c.quadraticCurveTo(gx + g * 0.3, gy - g * 0.4, gx + g * 0.7 + sway, gy - g * 0.95);
   });
   stroke(line * 0.5, shade(grassColor, 0.32));
-  c.beginPath();
-  shoreline();
-  stroke();
-  // A sandy path winding down to a little wooden pier
-  const path = () => {
+  stampPlate("shore", () => {
     c.beginPath();
-    c.moveTo(w * 0.47, h + line);
-    c.bezierCurveTo(w * 0.44, h * 0.9, w * 0.6, h * 0.86, w * 0.53, lakeBottom);
-    c.lineTo(w * 0.58, lakeBottom);
-    c.bezierCurveTo(w * 0.66, h * 0.86, w * 0.52, h * 0.92, w * 0.57, h + line);
-    c.closePath();
-  };
-  const pathColor = grey(dark ? "#8a7a5a" : "#f3d9a4");
-  path();
-  c.fillStyle = pathColor;
-  c.fill();
-  // pebbles pressed into it, each with a shaded underside
-  c.save();
-  c.clip();
-  [[0.505, 0.975, 1], [0.54, 0.94, 0.8], [0.52, 0.915, 0.6], [0.565, 0.885, 0.9], [0.585, 0.85, 0.7], [0.56, 0.815, 0.6], [0.55, 0.79, 0.5]].forEach(([x, y, k]) => {
-    c.beginPath();
-    c.ellipse(w * x, h * y, u * 1.1 * k, u * 0.6 * k, 0, 0, Math.PI * 2);
-    c.fillStyle = shade(pathColor, 0.35);
-    c.fill();
-    c.beginPath();
-    c.ellipse(w * x + lightSide * u * 0.15 * k, h * y - u * 0.18 * k, u * 0.8 * k, u * 0.38 * k, 0, 0, Math.PI * 2);
-    c.fillStyle = glow(pathColor, 0.35);
-    c.fill();
-  });
-  c.restore();
-  path();
-  stroke(line * 0.7);
-  const pierTop = lakeBottom - (lakeBottom - lakeTop) * 0.34;
-  [0.535, 0.575].forEach((x) => {
-    c.beginPath();
-    c.rect(w * x - u * 0.45, pierTop, u * 0.9, (lakeBottom - pierTop) + u);
-    c.fillStyle = "#6b4a2a";
-    c.fill();
-    stroke(line * 0.6);
-  });
-  c.beginPath();
-  c.moveTo(w * 0.525, lakeBottom + u * 0.4);
-  c.lineTo(w * 0.532, pierTop);
-  c.lineTo(w * 0.578, pierTop);
-  c.lineTo(w * 0.585, lakeBottom + u * 0.4);
-  c.closePath();
-  c.fillStyle = grey("#b8743c");
-  c.fill();
-  stroke(line * 0.7);
-  for (let k = 1; k < 4; k++) {
-    const y = pierTop + (lakeBottom - pierTop) * (k / 4);
-    c.beginPath();
-    c.moveTo(w * 0.53, y);
-    c.lineTo(w * 0.58, y);
-    stroke(line * 0.4, "#6b4a2a");
-  }
-  // A little split-rail fence following the path's right side down from the pier: hand-cut
-  // posts leaning a touch each their own way, larger as they come nearer, and two rails sagging
-  // between them
-  const FENCE = [[0.646, 0.83, 0.05], [0.63, 0.885, -0.04], [0.606, 0.94, 0.06], [0.61, 1.0, -0.03]];
-  const wood = grey(dark ? "#7a5634" : "#c08552");
-  const posts = FENCE.map(([x, y, lean]) => {
-    const k = 0.75 + (y - 0.83) * 3;
-    return { x: w * x, y: h * y, lean, k, ph: u * 6.4 * k, pw: u * 0.9 * k };
-  });
-  [0.32, 0.7].forEach((at) => {
-    for (let i = 0; i < posts.length - 1; i++) {
-      const a = posts[i];
-      const b = posts[i + 1];
-      const ax = a.x + a.lean * a.ph * at;
-      const ay = a.y - a.ph * at;
-      const bx2 = b.x + b.lean * b.ph * at;
-      const by2 = b.y - b.ph * at;
-      const rail = () => {
-        c.beginPath();
-        c.moveTo(ax, ay);
-        c.quadraticCurveTo((ax + bx2) / 2 + u * 0.3, (ay + by2) / 2 + u * 0.5 * a.k, bx2, by2);
-      };
-      const rw = u * 0.7 * (a.k + b.k) / 2;
-      rail();
-      stroke(rw + line * 1.6, INK);
-      rail();
-      stroke(rw, wood);
-      c.save();
-      c.translate(0, rw * 0.25);
-      rail();
-      stroke(rw * 0.35, shade(wood, 0.35));
-      c.restore();
-    }
-  });
-  posts.forEach(({ x, y, lean, ph, pw }) => {
-    // a post: tapering a little, its top cut at a slant and its foot sunk in the grass
-    const post = () => {
+    shoreline();
+    stroke();
+    // A sandy path winding down to a little wooden pier
+    const path = () => {
       c.beginPath();
-      c.moveTo(x - pw, y + u * 0.3);
-      c.quadraticCurveTo(x - pw * 1.05 + lean * ph * 0.5, y - ph * 0.5, x - pw * 0.85 + lean * ph, y - ph * 0.96);
-      c.quadraticCurveTo(x + lean * ph, y - ph * 1.08, x + pw * 0.85 + lean * ph, y - ph * 0.9);
-      c.quadraticCurveTo(x + pw * 1.05 + lean * ph * 0.5, y - ph * 0.5, x + pw, y + u * 0.3);
-      c.quadraticCurveTo(x, y + u * 0.6, x - pw, y + u * 0.3);
+      c.moveTo(w * 0.47, h + line);
+      c.bezierCurveTo(w * 0.44, h * 0.9, w * 0.6, h * 0.86, w * 0.53, lakeBottom);
+      c.lineTo(w * 0.58, lakeBottom);
+      c.bezierCurveTo(w * 0.66, h * 0.86, w * 0.52, h * 0.92, w * 0.57, h + line);
       c.closePath();
     };
-    post();
-    c.save();
-    c.translate(line * 1.2, line * 1.2);
-    c.fillStyle = INK;
-    if (!calm) c.fill();
-    c.restore();
-    post();
-    stroke(line * 1.6, INK);
-    post();
-    c.fillStyle = wood;
+    const pathColor = grey(dark ? "#8a7a5a" : "#f3d9a4");
+    path();
+    c.fillStyle = pathColor;
     c.fill();
+    // pebbles pressed into it, each with a shaded underside
     c.save();
     c.clip();
-    c.fillStyle = shade(wood, 0.35);
-    c.fillRect(lightSide > 0 ? x - pw * 2 + lean * ph * 0.5 : x + pw * 0.2 + lean * ph * 0.5, y - ph * 1.2, pw * 1.8, ph * 1.4);
-    c.beginPath();
-    c.moveTo(x - pw * 0.2 + lean * ph * 0.2, y - ph * 0.2);
-    c.quadraticCurveTo(x + pw * 0.1 + lean * ph * 0.5, y - ph * 0.5, x - pw * 0.1 + lean * ph * 0.75, y - ph * 0.75);
-    stroke(line * 0.4, shade(wood, 0.5));
+    [[0.505, 0.975, 1], [0.54, 0.94, 0.8], [0.52, 0.915, 0.6], [0.565, 0.885, 0.9], [0.585, 0.85, 0.7], [0.56, 0.815, 0.6], [0.55, 0.79, 0.5]].forEach(([x, y, k]) => {
+      c.beginPath();
+      c.ellipse(w * x, h * y, u * 1.1 * k, u * 0.6 * k, 0, 0, Math.PI * 2);
+      c.fillStyle = shade(pathColor, 0.35);
+      c.fill();
+      c.beginPath();
+      c.ellipse(w * x + lightSide * u * 0.15 * k, h * y - u * 0.18 * k, u * 0.8 * k, u * 0.38 * k, 0, 0, Math.PI * 2);
+      c.fillStyle = glow(pathColor, 0.35);
+      c.fill();
+    });
     c.restore();
+    path();
+    stroke(line * 0.7);
+    const pierTop = lakeBottom - (lakeBottom - lakeTop) * 0.34;
+    [0.535, 0.575].forEach((x) => {
+      c.beginPath();
+      c.rect(w * x - u * 0.45, pierTop, u * 0.9, (lakeBottom - pierTop) + u);
+      c.fillStyle = "#6b4a2a";
+      c.fill();
+      stroke(line * 0.6);
+    });
+    c.beginPath();
+    c.moveTo(w * 0.525, lakeBottom + u * 0.4);
+    c.lineTo(w * 0.532, pierTop);
+    c.lineTo(w * 0.578, pierTop);
+    c.lineTo(w * 0.585, lakeBottom + u * 0.4);
+    c.closePath();
+    c.fillStyle = grey("#b8743c");
+    c.fill();
+    stroke(line * 0.7);
+    for (let k = 1; k < 4; k++) {
+      const y = pierTop + (lakeBottom - pierTop) * (k / 4);
+      c.beginPath();
+      c.moveTo(w * 0.53, y);
+      c.lineTo(w * 0.58, y);
+      stroke(line * 0.4, "#6b4a2a");
+    }
+    // A little split-rail fence following the path's right side down from the pier: hand-cut
+    // posts leaning a touch each their own way, larger as they come nearer, and two rails sagging
+    // between them
+    const FENCE = [[0.646, 0.83, 0.05], [0.63, 0.885, -0.04], [0.606, 0.94, 0.06], [0.61, 1.0, -0.03]];
+    const wood = grey(dark ? "#7a5634" : "#c08552");
+    const posts = FENCE.map(([x, y, lean]) => {
+      const k = 0.75 + (y - 0.83) * 3;
+      return { x: w * x, y: h * y, lean, k, ph: u * 6.4 * k, pw: u * 0.9 * k };
+    });
+    [0.32, 0.7].forEach((at) => {
+      for (let i = 0; i < posts.length - 1; i++) {
+        const a = posts[i];
+        const b = posts[i + 1];
+        const ax = a.x + a.lean * a.ph * at;
+        const ay = a.y - a.ph * at;
+        const bx2 = b.x + b.lean * b.ph * at;
+        const by2 = b.y - b.ph * at;
+        const rail = () => {
+          c.beginPath();
+          c.moveTo(ax, ay);
+          c.quadraticCurveTo((ax + bx2) / 2 + u * 0.3, (ay + by2) / 2 + u * 0.5 * a.k, bx2, by2);
+        };
+        const rw = u * 0.7 * (a.k + b.k) / 2;
+        rail();
+        stroke(rw + line * 1.6, INK);
+        rail();
+        stroke(rw, wood);
+        c.save();
+        c.translate(0, rw * 0.25);
+        rail();
+        stroke(rw * 0.35, shade(wood, 0.35));
+        c.restore();
+      }
+    });
+    posts.forEach(({ x, y, lean, ph, pw }) => {
+      // a post: tapering a little, its top cut at a slant and its foot sunk in the grass
+      const post = () => {
+        c.beginPath();
+        c.moveTo(x - pw, y + u * 0.3);
+        c.quadraticCurveTo(x - pw * 1.05 + lean * ph * 0.5, y - ph * 0.5, x - pw * 0.85 + lean * ph, y - ph * 0.96);
+        c.quadraticCurveTo(x + lean * ph, y - ph * 1.08, x + pw * 0.85 + lean * ph, y - ph * 0.9);
+        c.quadraticCurveTo(x + pw * 1.05 + lean * ph * 0.5, y - ph * 0.5, x + pw, y + u * 0.3);
+        c.quadraticCurveTo(x, y + u * 0.6, x - pw, y + u * 0.3);
+        c.closePath();
+      };
+      post();
+      c.save();
+      c.translate(line * 1.2, line * 1.2);
+      c.fillStyle = INK;
+      if (!calm) c.fill();
+      c.restore();
+      post();
+      stroke(line * 1.6, INK);
+      post();
+      c.fillStyle = wood;
+      c.fill();
+      c.save();
+      c.clip();
+      c.fillStyle = shade(wood, 0.35);
+      c.fillRect(lightSide > 0 ? x - pw * 2 + lean * ph * 0.5 : x + pw * 0.2 + lean * ph * 0.5, y - ph * 1.2, pw * 1.8, ph * 1.4);
+      c.beginPath();
+      c.moveTo(x - pw * 0.2 + lean * ph * 0.2, y - ph * 0.2);
+      c.quadraticCurveTo(x + pw * 0.1 + lean * ph * 0.5, y - ph * 0.5, x - pw * 0.1 + lean * ph * 0.75, y - ph * 0.75);
+      stroke(line * 0.4, shade(wood, 0.5));
+      c.restore();
+    });
   });
 
   // Reeds and cattails at the water's edge, swaying
@@ -1754,7 +1805,8 @@ export function drawWindowView(c, w, h, { t = 0, time = "day", rain = 0, glass =
     if (grain) {
       ctx.globalCompositeOperation = "source-atop";
       ctx.globalAlpha = dark ? 0.18 : 0.32;
-      ctx.fillStyle = ctx.createPattern(grain, "repeat") ?? "transparent";
+      if (!grain.pattern) grain.pattern = ctx.createPattern(grain, "repeat");
+      ctx.fillStyle = grain.pattern ?? "transparent";
       ctx.fillRect(L, T, span, B - T);
     }
     ctx.restore();
