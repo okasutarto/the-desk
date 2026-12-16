@@ -317,6 +317,7 @@ export function createKeyboard(runtime) {
       flash.scale.set(w + KEY_GAP, d + KEY_GAP, 1);
       flash.rotation.x = -Math.PI / 2;
       flash.position.set(key.position.x, backlight.position.y + 0.001, key.position.z);
+      flash.visible = false;
       flash.raycast = runtime.core.noRaycast;
       keyboard.add(flash);
       key.userData.flash = flash;
@@ -340,7 +341,12 @@ export function createKeyboard(runtime) {
     const key = keyByCode.get(code);
     if (!key) return;
     gsap.fromTo(key.position, { y: KEY_Y - 0.11 }, { y: KEY_Y, duration: 0.28, ease: "back.out(3)", overwrite: true });
-    gsap.fromTo(key.userData.flash.material, { opacity: 0.9 }, { opacity: 0, duration: 0.5, ease: "power2.out", overwrite: true });
+    const flash = key.userData.flash;
+    flash.visible = true;
+    gsap.fromTo(flash.material, { opacity: 0.9 }, {
+      opacity: 0, duration: 0.5, ease: "power2.out", overwrite: true,
+      onComplete: () => { flash.visible = false; },
+    });
     if (sound) code === "Space" ? sfx.thud({ strength: 0.25 }) : sfx.key();
     runtime.options.onEvent("keys", { count: ++keysPressed });
   }

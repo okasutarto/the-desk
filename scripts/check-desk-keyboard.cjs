@@ -5,6 +5,17 @@ const THREE = require('three');
 
 (async () => {
   const source = require('./helpers/desk-source.cjs').readDeskSource();
+  const flash = { visible: false, material: {} };
+  let fade;
+  const press = vm.runInNewContext(source.slice(source.indexOf('  let keysPressed'), source.indexOf('  const hitKey =')) + '; pressKey', {
+    keyByCode: new Map([['KeyA', { position: {}, userData: { flash } }]]),
+    gsap: { fromTo(target, from, to) { if (target === flash.material) fade = to; } },
+    KEY_Y: 0.34, onEvent() {},
+  });
+  press('KeyA', { sound: false });
+  assert.equal(flash.visible, true);
+  fade.onComplete();
+  assert.equal(flash.visible, false);
   const { KEY_UNIT, KEY_GAP } = vm.runInNewContext(source.slice(source.indexOf('  const KEY_UNIT ='), source.indexOf('  const KEYS_W =')) + '; ({ KEY_UNIT, KEY_GAP })');
   const rows = vm.runInNewContext(source.slice(source.indexOf('  const letters ='), source.indexOf('  // Apple prints')) + '; KEY_ROWS');
   assert.equal(rows.flat().length, 84, 'preserve the original interactive key set');

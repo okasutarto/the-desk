@@ -89,6 +89,7 @@ export function createSwordEffects(runtime) {
       sprite = new THREE.Sprite(runtime.core.track(new THREE.SpriteMaterial({ map, transparent: true, depthTest: false, depthWrite: false })));
       sprite.raycast = runtime.core.noRaycast;
       runtime.core.scene.add(sprite);
+      runtime.core.registerOverlay(sprite);
     }
     sprite.material.map = map;
     sprite.material.opacity = 1;
