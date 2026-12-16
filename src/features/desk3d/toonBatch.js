@@ -14,7 +14,24 @@ function shadowGeometry(source, simplify) {
   }
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute("position", source.attributes.position);
-  if (source.index) geometry.setIndex(source.index);
+  const grid = source.userData.shadowGrid;
+  if (grid) {
+    const { cols, rows } = grid;
+    const index = [];
+    for (const offset of [0, (cols + 1) * (rows + 1)]) {
+      for (let j = 0; j < rows; j += 2) {
+        for (let i = 0; i < cols; i += 2) {
+          const a = offset + j * (cols + 1) + i;
+          const b = a + Math.min(2, cols - i);
+          const c = a + Math.min(2, rows - j) * (cols + 1);
+          const d = c + b - a;
+          if (offset === 0) index.push(a, c, b, b, c, d);
+          else index.push(a, b, c, b, d, c);
+        }
+      }
+    }
+    geometry.setIndex(index);
+  } else if (source.index) geometry.setIndex(source.index);
   else geometry.setIndex(Array.from({ length: source.attributes.position.count }, (_, i) => i));
   return geometry;
 }

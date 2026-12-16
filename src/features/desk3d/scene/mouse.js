@@ -42,7 +42,7 @@ export function createMouse(runtime) {
   // A sphere pulled into that shape: each point keeps its place round its ring (u across, v up)
   // and the ring takes the shell's width and height at that t. The underside is a thin
   // rounded base.
-  const shellGeo = runtime.core.track(new THREE.SphereGeometry(1, 72, 48));
+  const shellGeo = runtime.core.track(new THREE.SphereGeometry(1, 56, 40));
   const shellPos = shellGeo.attributes.position;
   for (let i = 0; i < shellPos.count; i++) {
     const t = THREE.MathUtils.clamp(shellPos.getZ(i), -1, 1);
@@ -106,7 +106,7 @@ export function createMouse(runtime) {
     [0.247, -0.065], [0.247, -0.09], [0.235, -0.18], [0.24, -0.36], [0.278, -0.48],
   ], "mouse-button-rear-seam");
   // Recessed black underside, visible as the slim band beneath the white shell in profile.
-  const baseGeo = runtime.core.track(new THREE.SphereGeometry(1, 72, 48));
+  const baseGeo = runtime.core.track(new THREE.SphereGeometry(1, 40, 28));
   const basePos = baseGeo.attributes.position;
   for (let i = 0; i < basePos.count; i++) {
     const t = THREE.MathUtils.clamp(basePos.getZ(i), -1, 1);
@@ -290,6 +290,8 @@ export function createMouse(runtime) {
     [0.4, 1.3, 2.2, 3.0].forEach((delay) => sfx.patter({ duration: 0.7, delay, volume: 2.6 }));
     runtime.core.timers.push(setTimeout(() => sfx.squeak(), 4100));
   }
+  // Include the ears and tail at the peak of their pop-out tween.
+  mouse.userData.pickBox = new THREE.Box3(new THREE.Vector3(-0.5, -0.15, -0.8), new THREE.Vector3(0.5, 0.8, 1.6));
   runtime.core.register(mouse, {
     onHover: (on) => {
       if (mouseRunning) return;

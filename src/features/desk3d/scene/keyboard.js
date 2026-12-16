@@ -199,6 +199,9 @@ export function createKeyboard(runtime) {
   usbPort.position.copy(portRim.position).z -= 0.014;
   keyboard.add(portRim, usbPort);
   const KEY_Y = 0.34;
+  // Leave room for key travel, hover, the feet and the rear port.
+  const reach = new THREE.Vector3(CASE_W / 2 + 0.2, 0.8, CASE_D / 2 + 0.2);
+  keyboard.userData.pickBox = new THREE.Box3(reach.clone().negate(), reach);
   const letters = (row) => row.split("").map((ch) => [`Key${ch}`, ch]);
   const fKeys = Array.from({ length: 12 }, (_, i) => [`F${i + 1}`, `F${i + 1}`]);
   const KEY_ROWS = [

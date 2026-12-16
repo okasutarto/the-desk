@@ -75,7 +75,11 @@ export function createCat(runtime) {
     });
     return amount;
   }
-  const belly = runtime.core.mesh(paintStripes(new THREE.SphereGeometry(1, 128, 80), tabbyAt), furStriped, { outline: 0.03 });
+  const belly = runtime.core.mesh(paintStripes(new THREE.SphereGeometry(1, 128, 80), tabbyAt), furStriped, {
+    outline: 0.03,
+    // The outer ink only needs the silhouette. Keep the full stripe grid.
+    hull: new THREE.SphereGeometry(1, 64, 40),
+  });
   belly.scale.set(1.15, 0.55, 0.85);
   belly.position.y = 0.55;
   catBody.add(belly);

@@ -7,6 +7,16 @@ const THREE = require('three');
 const source = fs.readFileSync(path.join(__dirname, '../src/features/desk3d/toonBatch.js'), 'utf8');
 class RoundedBoxGeometry extends THREE.BoxGeometry {}
 const create = vm.runInNewContext(source.replace(/^import .*;$/gm, '').replace('export function', 'function') + '; createToonBatch', { THREE, RoundedBoxGeometry });
+const shadowGeometry = vm.runInNewContext(source.slice(source.indexOf('function shadowGeometry'), source.indexOf('// One native draw')) + '; shadowGeometry', { THREE, RoundedBoxGeometry });
+const pad = new THREE.BufferGeometry();
+pad.userData.shadowGrid = { cols: 4, rows: 4 };
+pad.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(50 * 3), 3));
+const proxy = shadowGeometry(pad, false);
+assert.equal(proxy.attributes.position, pad.attributes.position);
+assert.equal(proxy.index.count, 2 * 2 * 2 * 6);
+assert.deepEqual([...proxy.index.array.slice(0, 3)], [0, 10, 2]);
+assert.deepEqual([...proxy.index.array.slice(24, 27)], [25, 27, 35]);
+assert.equal(Math.max(...proxy.index.array), 49);
 const renderer = { capabilities: { isWebGL2: true }, extensions: { has: () => true } };
 const scene = new THREE.Scene();
 const parent = new THREE.Group();

@@ -8,6 +8,26 @@ const gsap = { to(target, values) {
   for (const axis of ['x', 'y', 'z']) if (axis in values) target[axis] = values[axis];
 } };
 
+// A moving pick root must be tested in world space, once for all its children.
+{
+  const scene = new THREE.Scene(), root = new THREE.Group(), child = new THREE.Group();
+  scene.add(root);
+  root.add(child);
+  root.userData.pickBox = new THREE.Box3(new THREE.Vector3(-1, -1, -1), new THREE.Vector3(1, 1, 1));
+  const raycaster = new THREE.Raycaster();
+  const runtime = { core: { scene, interactive: new Map([[root, {}], [child, {}]]) } };
+  const code = require('node:fs').readFileSync(require.resolve('../src/features/desk3d/scene/pointer.js'), 'utf8');
+  const pickRoot = vm.runInNewContext(code.slice(code.indexOf('  const bounds ='), code.indexOf('  const visibleHits')) + ';pickRoot', { THREE, runtime, raycaster });
+  assert.ok(pickRoot(root) && !pickRoot(child));
+  root.position.x = 4;
+  scene.updateMatrixWorld();
+  assert.ok(!pickRoot(root));
+  raycaster.ray.origin.x = 4;
+  assert.ok(pickRoot(root));
+  scene.remove(root);
+  assert.ok(!pickRoot(root));
+}
+
 // Real spring integration: fast pointer sweeps, slow frames, held tickets, and full release.
 for (const dt of [1 / 120, 1 / 60, 0.05]) {
   const ticketList = Array.from({ length: 5 }, () => ({ flipper: new THREE.Group(), flex: { bend: 0 }, bendAnim: { bend: 0 }, hoverBend: 0, restBend: 0, idle: 0 }));
